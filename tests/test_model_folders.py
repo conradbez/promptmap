@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from promptmap.executor.graph import load_models
+from promptmap.executor.graph import build_dag, load_models
 
 
 def write(path: Path, text: str) -> None:
@@ -97,6 +97,24 @@ def test_children_that_ref_the_folder_model_are_downstream(tmp_path: Path) -> No
 
     assert models["chat"].depends_on == ["notes"]
     assert models["agent_a"].depends_on == ["chat"]
+
+
+def test_children_that_inherit_or_attach_the_folder_model_are_downstream(tmp_path: Path) -> None:
+    # Depending on the folder model through config, not ref(), is still downstream.
+    write(tmp_path / "app" / "app.prompt", "{{ config(model_type='coding_agent') }}Build it.")
+    write(tmp_path / "app" / "fix.prompt",
+          "{{ config(model_type='coding_agent', inherit_coding_folder='app') }}Fix it.")
+    write(tmp_path / "app" / "fix2.prompt",
+          "{{ config(model_type='coding_agent', inherit_coding_folder='fix.result') }}Again.")
+    write(tmp_path / "app" / "look.prompt", "{{ config(promptfiles=['app']) }}Look.")
+    write(tmp_path / "app" / "notes.prompt", "Notes")
+    models = load_models(tmp_path)
+
+    assert models["app"].depends_on == ["notes"]
+    assert models["fix"].depends_on == ["app"]
+    assert models["fix2"].depends_on == ["fix"]
+    assert models["look"].depends_on == ["app"]
+    build_dag(models)  # no cycle
 
 
 def test_folder_without_a_same_name_file_adds_nothing(tmp_path: Path) -> None:

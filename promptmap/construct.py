@@ -158,17 +158,40 @@ def folder_children(paths: dict[str, str]) -> dict[str, list[str]]:
     return children
 
 
+def model_reads(source: str, models: "set[str] | dict") -> set[str]:
+    """Every model *source* depends on: its ref()s, plus the upstream models
+    its ``promptfiles`` and ``inherit_coding_folder`` name — the same edges
+    ``_link_promptfile_deps`` adds to the DAG."""
+    from promptmap.executor.graph import _parse_promptfiles
+    from promptmap.executor.parser_initial import extract_dependencies, parse_model_config
+    from promptmap.files import split_model_path
+
+    reads = set(extract_dependencies(source))
+    config = parse_model_config(source)
+    try:
+        named = list(_parse_promptfiles(config))
+    except (ValueError, AttributeError):
+        named = []  # malformed promptfiles: build_spec reports it
+    folder = config.get("inherit_coding_folder")
+    if folder:
+        named.append(str(folder))
+    for file_name in named:
+        upstream = split_model_path(file_name, models)
+        if upstream is not None:
+            reads.add(upstream[0])
+    return reads
+
+
 def with_folder_refs(paths: dict[str, str], sources: dict[str, str]) -> dict[str, str]:
     """Append ``{{ ref('child') }}`` to each folder model for its children.
 
     Skipped: children the folder model already refs, and children that depend
-    on the folder model themselves (directly or through other models) — those
-    are downstream of it, e.g. nodes a chat created in its own folder, and
+    on the folder model themselves (directly or through other models, by
+    ``ref()``, ``promptfiles`` or ``inherit_coding_folder``) — those are
+    downstream of it, e.g. nodes a chat created in its own folder, and
     reffing them would make a cycle.
     """
-    from promptmap.executor.parser_initial import extract_dependencies
-
-    deps = {n: set(extract_dependencies(src)) for n, src in sources.items()}
+    deps = {n: model_reads(src, sources) for n, src in sources.items()}
 
     def reaches(start: str, target: str) -> bool:
         seen, todo = set(), [start]

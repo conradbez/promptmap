@@ -37,7 +37,13 @@ def test_add_coding_agent_node_writes_to_code_dir(tmp_path):
     assert Workspace(tmp_path).construct().get_config("build")["project"] == "app"
 
 
-def test_code_dir_defaults_to_root(ws):
+def test_code_dir_defaults_to_src(ws):
+    ws.add_coding_agent_node("build", "x")
+    assert ws.construct().get_config("build")["project"] == "src"
+
+
+def test_code_dir_dot_is_the_root(tmp_path):
+    ws = Workspace(tmp_path, code_dir=".")
     ws.add_coding_agent_node("build", "x")
     assert ws.construct().get_config("build")["project"] == "."
 
@@ -144,3 +150,26 @@ def test_output_summarises_coding_agent(ws, monkeypatch):
     summary = json.loads(ws.output("build"))
     assert summary["changed_files"] == ["a.py"] and summary["output"] == "done"
     assert "result" not in summary
+
+
+def test_a_tag_labels_the_file_not_the_name(tmp_path):
+    from promptmap.executor.graph import _prompt_name, prompt_tag
+    from pathlib import Path
+
+    assert _prompt_name(Path("plan.pmcode.prompt")) == "plan" and prompt_tag(Path("plan.pmcode.prompt")) == "pmcode"
+    assert _prompt_name(Path("build.coding.prompt.jinja")) == "build"
+    assert _prompt_name(Path("plain.prompt")) == "plain" and prompt_tag(Path("plain.prompt")) is None
+    assert _prompt_name(Path("v1.2.prompt")) == "v1.2"  # not a tag: starts with a digit
+
+    ws = Workspace(tmp_path)
+    ws.add_node("plan", "Plan it.", {"model_type": "template"}, tag="pmcode")
+    ws.add_coding_agent_node("build", "Build: {{ ref('plan') }}", folder="plan", tag="coding")
+    assert (tmp_path / "map" / "plan.pmcode.prompt").is_file()
+    assert (tmp_path / "map" / "plan" / "build.coding.prompt").is_file()
+    nodes = {n["name"]: n for n in ws.nodes()}
+    assert nodes["build"]["depends_on"] == ["plan"] and nodes["build"]["model_type"] == "coding_agent"
+    with pytest.raises(WorkspaceError, match="valid tag"):
+        ws.add_node("x", "x", tag="a.b")
+    ws.rename("plan", "outline")
+    assert (tmp_path / "map" / "outline.pmcode.prompt").is_file()
+    assert "ref('outline')" in ws.source("build")

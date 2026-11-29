@@ -1,0 +1,1 @@
+../../../skills/promptmap/SKILL.md

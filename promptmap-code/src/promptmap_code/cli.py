@@ -1,18 +1,15 @@
 """
-``pm-code`` — pick a chat, talk it through, and let its final answer create the next nodes.
+``pm-code`` — turn an instruction into a promptmap pipeline and build it.
 
 ::
 
-    pm-code              # pick a chat (or name a new one)
-    pm-code spec         # go straight into chat 'spec' (created if new)
+    pm-code "build a todo CLI"   # writes map/plan.pmcode.prompt, then builds
+    pm-code                      # builds the pipeline as the files now say
 
-A chat's ``.prompt`` file is the user's **original intent**: the first
-message of the conversation.  Each line typed in the chat is a
-**refinement**.  A line starting with ``/`` is a tool (typing ``/`` drops
-them down): ``/connect`` picks another node for the chat to read (nearest in
-the map first), ``/model`` changes the chat's model, ``/done`` calls the pm
-tools named in the chat's **last** reply (create coding agents and chats,
-connect nodes, set models; see :mod:`promptmap_code.session`).
+Every pm-code node is a file: edit a ``.prompt`` to refine it and run again.
+A prompt's output calls pm tools with headings (``### coding_agent: x``,
+``### prompt: y``, ``### connect: y -> x``); pm-code applies them and runs
+again until no output changes the pipeline (see :mod:`promptmap_code.session`).
 
 The project is the current directory (``--root``): nodes go in ``map/``, runs in
 ``.promptmap/``, and coding_agent nodes write code into ``--code-dir``.
@@ -24,7 +21,6 @@ import json  # noqa: F401  (used by missing_api_keys)
 import os
 import sys
 from pathlib import Path
-from typing import Callable
 
 import click
 from rich.console import Console
@@ -133,333 +129,61 @@ class NodeProgress:
 
 
 
-
-def _print_reply(text: str) -> None:
-    console.print()
-    console.print(escape(text))
-    console.print()
-
-
-def _ask(label: str) -> str | None:
-    """A line from the terminal; None on Ctrl-D / Ctrl-C."""
-    try:
-        return click.prompt(label, prompt_suffix="> ", default="", show_default=False).strip()
-    except (EOFError, click.Abort):
-        return None
-
-
-def _live_terminal() -> bool:
-    from promptmap.settings import _live_terminal as live
-
-    return live()
-
-
-def _ask_follow_up(chat: str) -> str | None:
-    """A refinement or a /tool; in a real terminal, typing '/' drops down the tools."""
-    if not _live_terminal():
-        return _ask(chat)
-    from prompt_toolkit import prompt
-    from prompt_toolkit.completion import Completer, Completion
-
-    class Tools(Completer):
-        def get_completions(self, document, complete_event):
-            text = document.text_before_cursor
-            if not text.startswith("/") or " " in text:
-                return
-            for name, (help_, _) in SLASH.items():
-                if name.startswith(text[1:]):
-                    yield Completion("/" + name, start_position=-len(text), display_meta=help_)
-
-    try:
-        return prompt(f"{chat}> ", completer=Tools(), complete_while_typing=True).strip()
-    except (EOFError, KeyboardInterrupt):
-        return None
-
-
-def _choose(label: str, options: list[str], allow_custom: bool = False) -> str:
-    """Searchable pick (promptmap's own picker): "" when skipped."""
-    from promptmap.settings import choose
-
-    try:
-        return choose(label, options, allow_custom=allow_custom)
-    except click.Abort:
-        return ""
-
-
-def _print_chats(session) -> list[str]:
-    chats = session.chats()
-    if not chats:
-        console.print("[dim]No chats yet.[/dim]")
-        return []
-    console.print("[bold]Chats[/bold]")
-    for i, n in enumerate(chats, 1):
-        depth = n["path"].count("/")
-        kids = session.children(n["name"])
-        note = f" [dim]→ {len(kids)} node{'s' if len(kids) != 1 else ''}[/dim]" if kids else ""
-        console.print(f"  {'  ' * depth}{i}. [cyan]{escape(n['name'])}[/cyan] [dim]{escape(n['path'])}[/dim]{note}")
-    return [n["name"] for n in chats]
-
-
-def select_chat(session) -> str | None:
-    """The chat list; returns the picked or newly created chat, or None to quit."""
-    names = _print_chats(session)
-    label = "Chat number or name (new name starts a chat; empty quits)" if names else "Name a new chat (empty quits)"
-    while True:
-        choice = _ask(label)
-        if not choice:
-            return None
-        if choice.isdigit() and 1 <= int(choice) <= len(names):
-            return names[int(choice) - 1]
-        if choice in names:
-            return choice
-        if new_chat(session, choice):
-            return choice
-
-
-def new_chat(session, name: str) -> bool:
-    """Ask for the chat's original intent: it becomes the chat's .prompt file (its first message)."""
-    from promptmap.workspace import WorkspaceError
-
-    intent = _ask(f"What do you want from '{name}'")
-    if not intent:
-        return False
-    try:
-        session.create_chat(name, intent)
-    except WorkspaceError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        return False
-    console.print(f"[green]created chat '{escape(name)}'[/green]")
-    return True
-
-
-def run_nodes(session, names: list[str]) -> None:
+def _print_round(i: int, applied, results) -> None:
     import promptmap
 
-    try:
-        results = session.run(names)
-    except KeyboardInterrupt:
-        console.print("[yellow]Interrupted.[/yellow]")
-        return
-    except Exception as exc:  # noqa: BLE001 — shown, the session continues
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        return
-    for name in names:
-        value = results.get(name)
+    for name, value in results.items():
         if isinstance(value, promptmap.ModelError):
-            console.print(f"[red]{escape(name)}: {escape(value.message)}[/red]")
-        else:
-            out = session.ws.output(name)
-            if out:
-                console.print(f"[bold]{escape(name)}[/bold]\n{escape(out)}")
+            console.print(f"  [red]{escape(name)}: {escape(value.message)}[/red]")
+    for prompt, call, status in applied:
+        if status in ("unchanged", "exists"):
+            continue
+        colour = "yellow" if status.startswith("skipped") else "green"
+        console.print(f"  [{colour}]{escape(status)}[/{colour}] {escape(call.label)} [dim](from {escape(prompt)})[/dim]")
 
 
-# -- slash tools: each takes (session, chat, argument) -------------------------------
-
-def _send(session, chat: str, refinement: str | None) -> None:
+def build(session, rounds: int) -> None:
+    """Run the pipeline and apply the pm tool calls in prompt outputs until nothing changes."""
     try:
-        _print_reply(session.reply(chat, refinement))
+        n = session.build(rounds, report=_print_round)
     except KeyboardInterrupt:
         console.print("[yellow]Interrupted.[/yellow]")
         return
-    except Exception as exc:  # noqa: BLE001 — shown, the session continues
+    except Exception as exc:  # noqa: BLE001
         console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        return
-    pending = session.pending(chat).calls
-    if pending:
-        console.print(f"[dim]{len(pending)} pm tool call{'s' if len(pending) > 1 else ''} in this reply "
-                      f"({escape(', '.join(c.label for c in pending))}). /done applies them.[/dim]")
-
-
-def tool_done(session, chat: str, arg: str) -> None:
-    from promptmap.workspace import WorkspaceError
-
-    try:
-        done, plan = session.apply(chat)
-    except WorkspaceError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        return
-    if not done:
-        console.print("[yellow]The last reply calls no pm tools.[/yellow] Ask the chat to finish with "
-                      "'### coding_agent: <name>' headings (and '### chat: <name>' for open parts).")
-    for call, status in done:
-        colour = "dim" if status == "unchanged" else "yellow" if status.startswith("skipped") else "green"
-        console.print(f"  [{colour}]{escape(status)}[/{colour}] {escape(call.label)}")
-    for note in plan.dropped:
-        console.print(f"  [yellow]left out[/yellow] {escape(note)}")
-    agents = [c.name for c, s in done if c.tool == "coding_agent" and s in ("created", "updated")]
-    if agents and click.confirm(f"Run {len(agents)} coding agent{'s' if len(agents) > 1 else ''} now?",
-                                default=True):
-        run_nodes(session, agents)
-
-
-def tool_run(session, chat: str, arg: str) -> None:
-    agents = [n["name"] for n in session.children(chat) if n["model_type"] == "coding_agent"]
-    if agents:
-        run_nodes(session, agents)
-    else:
-        console.print("[dim]No coding agents yet: /done creates them from the last reply.[/dim]")
-
-
-def tool_connect(session, chat: str, arg: str) -> None:
-    """Pick a node (nearest in the map first); the chat's intent gets a ref() to it."""
-    from promptmap.workspace import WorkspaceError
-
-    options = session.nearby(chat)
-    if not options:
-        console.print("[dim]No other nodes to connect.[/dim]")
-        return
-    node = arg if arg in options else _choose("Node", options)
-    if not node:
-        return
-    try:
-        added = session.connect_into(chat, node)
-    except WorkspaceError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        return
-    console.print(f"[green]'{escape(chat)}' now reads '{escape(node)}'[/green] [dim]({escape(added.splitlines()[-1])})[/dim]")
-    console.print("[dim]Your next refinement uses it; /redo answers again now.[/dim]")
-
-
-def tool_model(session, chat: str, arg: str) -> None:
-    """Set the chat's own model (config provider= / model=); 'default' goes back to settings.yml's."""
-    from promptmap.settings import ask_model, ask_provider
-
-    current = session.model_of(chat) or "project default"
-    if arg == "default":
-        session.set_model(chat, "", "")
-        console.print(f"[green]'{escape(chat)}' uses the project's model[/green]")
-        return
-    if "/" in arg:
-        provider, _, model = arg.partition("/")
-    else:
-        console.print(f"[dim]Now: {escape(current)}. Empty skips.[/dim]")
-        try:
-            provider = ask_provider()
-            model = ask_model(provider) if provider else ""
-        except click.Abort:
-            return
-    if not provider or not model:
-        return
-    session.set_model(chat, provider, model)
-    console.print(f"[green]'{escape(chat)}' now uses {escape(provider)}/{escape(model)}[/green] "
-                  "[dim]Your next refinement uses it; /redo answers again now.[/dim]")
-
-
-def tool_redo(session, chat: str, arg: str) -> None:
-    _send(session, chat, None)
-
-
-def tool_map(session, chat: str, arg: str) -> None:
-    console.print(escape(session.outline(chat)))
-
-
-def tool_intent(session, chat: str, arg: str) -> None:
-    console.print(f"[bold]Original intent[/bold] [dim]({escape(session.path(chat))})[/dim]\n{escape(session.intent(chat))}")
-
-
-def tool_history(session, chat: str, arg: str) -> None:
-    console.print(f"[bold]intent:[/bold] {escape(session.intent(chat))}\n")
-    for turn in session.history(chat):
-        role = "refinement" if turn["role"] == "user" else "reply"
-        console.print(f"[bold]{role}:[/bold] {escape(turn['content'])}\n")
-
-
-def tool_instructions(session, chat: str, arg: str) -> None:
-    path = session.instructions_path()
-    text = path.read_text(encoding="utf-8") if path.is_file() else "(missing: pm-code writes it on the next run)"
-    console.print(f"[bold]System message for every chat[/bold] [dim]({escape(str(path))}; edit it to change "
-                  f"what chats are told)[/dim]\n{escape(text)}")
-
-
-def tool_help(session, chat: str, arg: str) -> None:
-    console.print("[dim]Type a refinement of the chat's intent, or a tool:[/dim]")
-    for name, (help_, _) in SLASH.items():
-        console.print(f"  [cyan]/{name}[/cyan] [dim]{escape(help_)}[/dim]")
-    console.print("  [dim]empty line: back to the chat list · Ctrl-D: quit[/dim]")
-
-
-#: Slash tools, in the order the dropdown and /help show them.
-SLASH: dict[str, tuple[str, Callable]] = {
-    "done": ("call the pm tools in the last reply (create nodes, connect, set models)", tool_done),
-    "connect": ("make this chat read another node: pick one, nearest first", tool_connect),
-    "model": ("change this chat's model ('/model default' resets it)", tool_model),
-    "run": ("run this chat's coding agents", tool_run),
-    "redo": ("answer again, e.g. after /connect or /model", tool_redo),
-    "map": ("where this chat sits in the pipeline", tool_map),
-    "intent": ("show the original intent (the .prompt file)", tool_intent),
-    "history": ("the intent, refinements and replies", tool_history),
-    "instructions": ("show the system message every chat gets (PM_CODE.md)", tool_instructions),
-    "back": ("back to the chat list", None),
-    "help": ("list the tools", tool_help),
-}
-
-
-def resolve_tool(text: str) -> tuple[str | None, str]:
-    """('/con nodeA') -> ('connect', 'nodeA'): a tool name, a unique prefix or a pick from the list."""
-    from promptmap.settings import filter_options
-
-    word, _, arg = text[1:].strip().partition(" ")
-    if word in SLASH:
-        return word, arg.strip()
-    matches = [n for n in SLASH if n.startswith(word)] if word else []
-    if len(matches) == 1:
-        return matches[0], arg.strip()
-    picked = _choose("Tool", matches or filter_options(list(SLASH), word) or list(SLASH))
-    return (picked or None), arg.strip()
-
-
-def chat_loop(session, chat: str) -> bool:
-    """Talk to *chat*; returns False to quit pm-code, True to go back to the list.
-
-    The chat's .prompt file is the user's original intent (the first
-    message); each line typed here is a refinement of it, or a /tool.
-    """
-    console.print(f"\n[bold]{escape(chat)}[/bold]")
-    console.print(escape(session.outline(chat)))
-    console.print(f"[dim]Intent:[/dim] {escape(session.intent(chat))}")
-    if session.final(chat) is None:
-        _send(session, chat, None)
-    else:
-        _print_reply(session.final(chat))
-    console.print("[dim]Type a refinement, or / for tools (/help). Empty line: back to the list.[/dim]")
-    while True:
-        text = _ask_follow_up(chat)
-        if text is None:
-            return False
-        if not text:
-            return True
-        if not text.startswith("/"):
-            _send(session, chat, text)
-            continue
-        name, arg = resolve_tool(text)
-        if name is None:
-            continue
-        if name == "back":
-            return True
-        try:
-            SLASH[name][1](session, chat, arg)
-        except Exception as exc:  # noqa: BLE001 — shown, the session continues
-            console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        sys.exit(1)
+    if n >= rounds:
+        console.print(f"[yellow]Stopped after {rounds} rounds; outputs still create nodes.[/yellow]")
+    for node in session.prompts():
+        out = session.ws.output(node["name"])
+        if out:
+            console.print(f"\n[bold]{escape(node['name'])}[/bold] [dim]{escape(session.path(node['name']))}[/dim]\n{escape(out)}")
+    console.print(f"\n[dim]Edit the .prompt files in {escape(session.ws.map_dir)}/ to refine, then run pm-code again.[/dim]")
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})
-@click.argument("chat", required=False)
+@click.argument("instruction", required=False)
+@click.option("--name", "-n", default="plan", show_default=True,
+              help="The prompt INSTRUCTION is written to (map/<name>.pmcode.prompt).")
 @click.option("--model", "-m", default=None, metavar="PROVIDER/MODEL",
               help="LiteLLM model for the nodes, written to settings.yml when the project has none. "
                    "Default: settings.yml's, then $PM_CODE_MODEL.")
+@click.option("--rounds", default=5, show_default=True,
+              help="Most run-and-apply rounds before stopping.")
 @click.option("--root", default=".", show_default=True, type=click.Path(file_okay=False),
               help="The promptmap project (map/, settings.yml, .promptmap/).")
 @click.option("--map-dir", default="map", show_default=True, help="Directory of .prompt files, under --root.")
-@click.option("--code-dir", default=".", show_default=True,
+@click.option("--code-dir", default="src", show_default=True,
               help="Where coding_agent nodes write their code, relative to --root.")
-def main(chat, model, root, map_dir, code_dir):
-    """Pick a chat, talk it through, and turn its final answer into coding agents and more chats.
+def main(instruction, name, model, rounds, root, map_dir, code_dir):
+    """Turn an instruction into a pipeline of prompts and coding agents, and build it.
 
-    CHAT goes straight into that chat (a new name starts one).
+    INSTRUCTION becomes map/<name>.pmcode.prompt.  Without it, pm-code runs the
+    existing pipeline: edit the .prompt files to change it.
     """
-    from promptmap.workspace import Workspace
+    from promptmap.workspace import Workspace, WorkspaceError
 
-    from promptmap_code.session import Session
+    from promptmap_code.session import INSTRUCTIONS_FILE, Session, ensure_instructions
 
     root_path = Path(root).resolve()
     root_path.mkdir(parents=True, exist_ok=True)
@@ -478,28 +202,28 @@ def main(chat, model, root, map_dir, code_dir):
         console.print(f"[green]{escape(note)}[/green]")
 
     workspace = Workspace(root_path, map_dir=map_dir, code_dir=code_dir)
-    from promptmap_code.session import INSTRUCTIONS_FILE, ensure_instructions
-
     session = Session(workspace, progress=NodeProgress())
     if ensure_instructions(root_path):
-        console.print(f"[green]wrote {INSTRUCTIONS_FILE}: what every chat is told (edit it to change that)[/green]")
-    updated = session.sync_all()
-    if updated:
-        console.print(f"[green]moved the finish guide into {INSTRUCTIONS_FILE} for: {escape(', '.join(updated))}[/green]")
+        console.print(f"[green]wrote {INSTRUCTIONS_FILE}: the instructions every prompt gets (edit it to change them)[/green]")
+    migrated = session.migrate_chats()
+    if migrated:
+        console.print(f"[green]turned chats into prompts: {escape(', '.join(migrated))}[/green]")
+    for old, new in session.tag_files():
+        console.print(f"[green]renamed {escape(old)} -> {escape(new)}[/green]")
     console.print(f"[bold]pm-code[/bold] [dim]{escape(model_name)} · map {escape(str(workspace.root / map_dir))} "
                   f"· code {escape(str(workspace.code_dir))}[/dim]")
 
-    current = chat
-    if current and not session.is_chat(current) and not new_chat(session, current):
-        current = None
-    while True:
-        if current is None:
-            current = select_chat(session)
-            if current is None:
-                return
-        if not chat_loop(session, current):
-            return
-        current = None
+    if instruction:
+        try:
+            session.create_prompt(name, instruction)
+        except WorkspaceError as exc:
+            console.print(f"[red]Error:[/red] {escape(str(exc))} Edit its file to change it, or pass --name.")
+            sys.exit(2)
+        console.print(f"[green]wrote {escape(session.path(name))}[/green]")
+    elif not session.prompts():
+        console.print('[red]Error:[/red] no pm-code prompts yet. Run: pm-code "<what to build>"')
+        sys.exit(2)
+    build(session, rounds)
 
 
 if __name__ == "__main__":

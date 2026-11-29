@@ -120,7 +120,12 @@ def apply_rename(plan: RenamePlan) -> None:
 # ---------------------------------------------------------------------------
 
 def _suffix(path: Path) -> str:
-    return ".prompt.jinja" if path.name.endswith(".prompt.jinja") else path.suffix
+    """Everything after the model name: the tag (kept on rename) and the extension."""
+    from promptmap.executor.graph import prompt_tag
+
+    ext = ".prompt.jinja" if path.name.endswith(".prompt.jinja") else path.suffix
+    tag = prompt_tag(path)
+    return f".{tag}{ext}" if tag else ext
 
 
 def _names_old(old: str) -> str:

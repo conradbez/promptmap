@@ -1,4 +1,4 @@
-"""promptmap-code: ``pm-code``, a CLI to pick a chat and turn its final answer into coding agents and more chats."""
+"""promptmap-code: ``pm-code``, a CLI that turns an instruction into a promptmap pipeline of prompts and coding agents."""
 
 from promptmap_code.session import Call, Plan, Session, parse_plan
 

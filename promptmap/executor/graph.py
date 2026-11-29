@@ -12,6 +12,7 @@ knows only that the name is registered.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -33,14 +34,34 @@ from promptmap.model_types import get_model_kind, known_model_kinds
 _PROMPT_SUFFIXES = (".prompt.jinja", ".prompt")
 
 
-def _prompt_name(p: Path) -> str:
-    """Return the model name for a prompt file: its file name minus the suffix."""
+#: ``<name>.<tag>`` before the suffix: the tag labels the file and is not part of the name.
+_TAGGED = re.compile(r"^(?P<name>.+)\.(?P<tag>[A-Za-z_][A-Za-z0-9_-]*)$")
+
+
+def _split_prompt_name(p: Path) -> tuple[str, str | None]:
+    """(model name, tag) for a prompt file: ``plan.pmcode.prompt`` -> ``("plan", "pmcode")``."""
     name = p.stem
     for suffix in _PROMPT_SUFFIXES:
         if p.name.endswith(suffix):
             name = p.name[: -len(suffix)]
             break
-    return name
+    m = _TAGGED.match(name)
+    return (m["name"], m["tag"]) if m else (name, None)
+
+
+def _prompt_name(p: Path) -> str:
+    """Return the model name for a prompt file: its file name minus the suffix and any tag.
+
+    ``build.coding.prompt`` is model ``build``: a dot cannot be part of a name
+    (``ref('x.key')`` reads a key of x), so ``.<tag>`` before the suffix only
+    labels the file, e.g. to tell coding agents from prompts in a folder.
+    """
+    return _split_prompt_name(p)[0]
+
+
+def prompt_tag(p: Path) -> str | None:
+    """The file's tag (``plan.pmcode.prompt`` -> ``"pmcode"``), or None."""
+    return _split_prompt_name(p)[1]
 
 
 # Kinds shipped by promptmap-extra-model-kinds, so the error can say what to install.

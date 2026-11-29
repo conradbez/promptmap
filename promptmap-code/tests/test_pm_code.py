@@ -1,4 +1,4 @@
-"""pm-code: pick a chat, refine its intent, use /tools, and its last reply calls pm tools."""
+"""pm-code: an instruction becomes a warm-start .prompt whose output calls pm tools."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import pytest
 from click.testing import CliRunner
 
 from promptmap.workspace import Workspace
-from promptmap_code.session import DEFAULT_INSTRUCTIONS, MAX_CODING_AGENTS, OUTLINE, Session, parse_plan
+from promptmap_code.session import (DEFAULT_INSTRUCTIONS, MAX_CODING_AGENTS, OUTLINE, PREVIOUS_BLOCK, Session,
+                                    cache_check, parse_plan, skill_text, with_skill)
 
 FINAL = """Here is the plan for the todo app.
 
@@ -16,20 +17,22 @@ Create todo.py with add, list and done commands.
 ### coding_agent: `write_tests`
 Add tests/test_todo.py.
 
-### chat: storage
+### prompt: storage
 Decide how tasks are stored.
 """
 
 
 class FakeLLM:
-    """A scripted chat model: replies in order, recording the messages it was sent."""
+    """A scripted model: replies in order, recording each prompt and its attached files."""
 
     def __init__(self, *replies):
         self.replies = list(replies)
-        self.calls = []
+        self.prompts = []
+        self.files = []
 
-    def __call__(self, prompt, messages=None):
-        self.calls.append(messages)
+    def __call__(self, prompt, files=None):
+        self.prompts.append(prompt)
+        self.files.append([getattr(f, "name", str(f)) for f in files or []])
         return self.replies.pop(0) if self.replies else "ok"
 
 
@@ -42,211 +45,208 @@ def ws(tmp_path):
 def test_parse_plan_reads_headings_and_limits():
     plan = parse_plan(FINAL)
     assert [(c.tool, c.name) for c in plan.calls] == [
-        ("coding_agent", "build_cli"), ("coding_agent", "write_tests"), ("chat", "storage")]
+        ("coding_agent", "build_cli"), ("coding_agent", "write_tests"), ("prompt", "storage")]
     assert plan.calls[0].text == "Create todo.py with add, list and done commands."
     many = "\n".join(f"## coding_agent: a{i}\ntask {i}" for i in range(MAX_CODING_AGENTS + 1))
     plan = parse_plan(many + "\n## Coding_Agent: a0\nagain")
     assert len(plan.calls) == MAX_CODING_AGENTS
     assert any("more than" in d for d in plan.dropped) and any("twice" in d for d in plan.dropped)
     assert parse_plan("no headings here").calls == []
+    # Outputs from chat-era pm-code still work.
+    assert parse_plan("### chat: x\ndo x").calls[0].tool == "prompt"
+    connect = parse_plan("### connect: a -> b\n### connect: nope").calls
+    assert [(c.name, c.target) for c in connect] == [("a", "b")]
 
 
-def test_a_chat_carries_the_map_and_the_finish_guide(ws):
+def test_a_prompt_is_warm_start_with_instructions_and_previous(ws):
     s = Session(ws)
-    s.create_chat("app", "Build a todo app.")
+    s.create_prompt("app", "Build a todo app.")
     src = ws.source("app")
-    assert 'model_type="chat"' in src or "model_type='chat'" in src
-    assert "{{ org_outline(up=0, used_by=False) }}" in src and "### coding_agent" not in src
-    assert 'chat_instruction_file="PM_CODE.md"' in src
-    assert (ws.root / "PM_CODE.md").read_text().startswith("# pm-code chat instructions")
+    config = ws.construct().get_config("app")
+    assert config.get("warm_start") is True and config.get("promptfiles") == ["pm_code"]
+    assert "model_type" not in config
+    assert src.rstrip().endswith(PREVIOUS_BLOCK) and OUTLINE in src
+    assert (ws.root / "PM_CODE.md").read_text().startswith("# pm-code instructions")
+    assert "pm_code: PM_CODE.md" in (ws.root / "promptfiles.yml").read_text()
 
 
-def test_final_reply_creates_children_that_ref_the_chat(ws):
-    llm = FakeLLM("What storage?", FINAL)
+def test_previous_input_and_output_are_included_without_nesting(ws):
+    llm = FakeLLM("FIRST", "SECOND", "THIRD")
     s = Session(ws, llm_call=llm)
-    s.create_chat("app", "Build a todo app.")
-    assert s.reply("app") == "What storage?"
-    assert s.reply("app", "JSON file") == FINAL
-    assert llm.calls[-1][-1] == {"role": "user", "content": "JSON file"}
-
-    done, plan = s.apply("app")
-    assert [(c.name, st) for c, st in done] == [
-        ("build_cli", "created"), ("write_tests", "created"), ("storage", "created")]
-    nodes = {n["name"]: n for n in ws.nodes()}
-    assert nodes["build_cli"]["path"] == "app/build_cli.prompt"
-    assert nodes["build_cli"]["model_type"] == "coding_agent"
-    assert nodes["storage"]["model_type"] == "chat"
-    assert all(nodes[n]["depends_on"] == ["app"] for n in ("build_cli", "write_tests", "storage"))
-    assert "Create todo.py" in ws.source("build_cli") and "ref('app')" in ws.source("build_cli")
-    assert {n["name"] for n in s.children("app")} == {"build_cli", "write_tests", "storage"}
-
-    # A child chat makes its own children one folder deeper.
-    assert s.child_folder("storage") == "app/storage"
-    # Spawning again from the same reply changes nothing.
-    assert {st for _, st in s.apply("app")[0]} == {"unchanged"}
+    s.create_prompt("app", "Build v1.")
+    s.run(["app"])
+    assert "<previous_input>" not in llm.prompts[0]
+    assert llm.files[0] and llm.files[0][0].endswith("PM_CODE.md")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build v1.", "Build v2."))
+    s.run(["app"])
+    assert "Build v2." in llm.prompts[1] and "<previous_output>\nFIRST\n</previous_output>" in llm.prompts[1]
+    assert "Build v1." in llm.prompts[1].split("<previous_input>")[1]
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build v2.", "Build v3."))
+    s.run(["app"])
+    third = llm.prompts[2]
+    assert third.count("<previous_input>") == 1 and "SECOND" in third and "FIRST" not in third
 
 
-def test_children_do_not_change_the_chats_prompt(ws):
-    """org_outline(up=0, used_by=False) leaves consumers out: the chat's reply is still a cache hit after spawning."""
-    llm = FakeLLM(FINAL, "SHOULD NOT BE ASKED")
+def test_unchanged_input_reuses_the_last_answer(ws):
+    llm = FakeLLM("FIRST", "SECOND")
     s = Session(ws, llm_call=llm)
-    s.create_chat("app", "Build a todo app.")
-    s.reply("app")
-    s.apply("app")
-    assert s.reply("app") == FINAL and len(llm.calls) == 1
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.run(["app"])  # same input: the previous block is new, but the answer is reused
+    assert len(llm.prompts) == 1 and ws.output("app") == "FIRST"
 
 
-def test_spawn_skips_names_taken_elsewhere(ws):
+def test_cache_check_compares_the_input_above_previous():
+    class Prev:
+        prompt = "Build.\n\nmap"
+
+    assert cache_check("Build.\n\nmap\n\n<previous_input>\nold\n</previous_input>", Prev)
+    assert not cache_check("Build more.\n\nmap\n\n<previous_input>\nold", Prev)
+    assert not cache_check("not a pm-code prompt", Prev)
+
+
+def test_output_creates_children_that_ref_the_prompt(ws):
     s = Session(ws, llm_call=FakeLLM(FINAL))
-    ws.add_chat_node("storage", "elsewhere")
-    s.create_chat("app", "Build a todo app.")
-    s.reply("app")
-    status = dict((c.name, st) for c, st in s.apply("app")[0])
-    assert status["storage"].startswith("skipped") and status["build_cli"] == "created"
+    s.create_prompt("app", "Build a todo app.")
+    s.run(["app"])
+    done, _ = s.apply("app")
+    assert [st for _, st in done] == ["created"] * 3
+    names = {n["name"]: n for n in ws.nodes()}
+    assert names["build_cli"]["path"] == "app/build_cli.coding.prompt"
+    assert names["storage"]["path"] == "app/storage.pmcode.prompt"
+    assert names["build_cli"]["model_type"] == "coding_agent"
+    assert "app" in names["storage"]["depends_on"]
+    assert ws.construct().get_config("storage").get("warm_start") is True
+    assert ws.source("storage").rstrip().endswith(PREVIOUS_BLOCK)
+    assert [st for _, st in s.apply("app")[0]] == ["exists"] * 3
 
 
-def test_outline_marks_where_you_are(ws):
-    s = Session(ws, llm_call=FakeLLM(FINAL))
-    s.create_chat("app", "Build a todo app.")
-    s.reply("app")
+def test_existing_nodes_keep_the_users_edits(ws):
+    s = Session(ws, llm_call=FakeLLM(FINAL, FINAL.replace("Create todo.py", "Create app.py")))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
     s.apply("app")
-    text = s.outline("app")
-    assert "app [you are here]" in text and "build_cli" in text and "- " in text
+    ws.set_body("build_cli", ws.source("build_cli").split("}}\n", 1)[1] + "\nMy own line.")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build more."))
+    s.run(["app"])
+    done = {c.name: st for c, st in s.apply("app")[0]}
+    assert done["build_cli"] == "exists" and "My own line." in ws.source("build_cli")
+    assert "Create todo.py" in ws.source("build_cli")  # the new task reaches it through ref('app')
 
 
-def test_cli_new_chat_done_and_quit(tmp_path, monkeypatch):
-    from promptmap_code import cli
-
-    llm = FakeLLM(FINAL)
-    real_run = Workspace.run
-    monkeypatch.setattr(Workspace, "run", lambda self, select=None, **kw: real_run(self, select, llm_call=llm, **kw))
-    monkeypatch.setenv("OPENAI_API_KEY", "test")
-    keys = "app\nBuild a todo app.\n/do\nn\n\n\n"
-    result = CliRunner().invoke(cli.main, ["--root", str(tmp_path), "-m", "openai/gpt-test"], input=keys)
-    assert result.exit_code == 0, result.output
-    assert "created chat 'app'" in result.output and "Here is the plan" in result.output
-    assert "created coding_agent build_cli" in result.output and "/done applies them" in result.output
-    assert (tmp_path / "map" / "app" / "build_cli.prompt").is_file()
-    assert (tmp_path / "settings.yml").read_text() == "provider: openai\nmodel: gpt-test\n"
-
-
-def test_parse_connect_and_model_calls():
-    plan = parse_plan("### connect: storage -> build_cli\n### model: build_cli -> openai/gpt-5\n### connect: oops\n")
-    assert [(c.tool, c.name, c.target) for c in plan.calls] == [
-        ("connect", "storage", "build_cli"), ("model", "build_cli", "openai/gpt-5")]
-    assert plan.dropped == ["connect oops: expected '<node> -> <node>'"]
-
-
-def test_last_reply_connects_and_sets_models_after_creating(ws):
-    reply = FINAL + "\n### connect: storage -> build_cli\n### model: build_cli -> openai/gpt-5\n"
-    s = Session(ws, llm_call=FakeLLM("draft ### coding_agent: early\nnot this", reply))
-    s.create_chat("app", "Build a todo app.")
-    s.reply("app")
-    s.reply("app", "go")
-    done = dict((c.label, st) for c, st in s.apply("app")[0])
-    assert done["connect storage -> build_cli"] == "connected" and done["model build_cli -> openai/gpt-5"] == "set"
-    assert "early" not in {n["name"] for n in ws.nodes()}  # only the last reply is evaluated
-    assert sorted(ws.nodes("app/build_cli")[0]["depends_on"]) == ["app", "storage"]
-    assert s.model_of("build_cli") == "openai/gpt-5"
-    assert 'agent_model="openai/gpt-5"' in ws.source("build_cli")  # coding agents' own key
-    assert {st for _, st in s.apply("app")[0]} == {"unchanged"}
+def test_connect_keeps_the_previous_block_last(ws):
+    s = Session(ws, llm_call=FakeLLM(FINAL + "\n### connect: build_cli -> storage\n"))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    done, _ = s.apply("app")
+    assert ("connect build_cli -> storage", "connected") in [(c.label, st) for c, st in done]
+    src = ws.source("storage")
+    assert src.rstrip().endswith(PREVIOUS_BLOCK) and "ref('build_cli.output')" in src
+    assert [st for _, st in s.apply("app")[0]][-1] == "unchanged"
 
 
 def test_connect_between_coding_agents_continues_code(ws):
-    reply = ("### coding_agent: a\nmake a\n### coding_agent: b\nmake b\n### coding_agent: c\nmake c\n"
-             "### connect: a -> b\n### connect: c -> b\n")
+    reply = "### coding_agent: a\nmake a\n\n### coding_agent: b\nmake b\n\n### connect: a -> b\n"
     s = Session(ws, llm_call=FakeLLM(reply))
-    s.create_chat("app", "Build.")
-    s.reply("app")
-    done = dict((c.label, st) for c, st in s.apply("app")[0])
-    assert done["connect a -> b"] == "continues code"
-    assert done["connect c -> b"].startswith("skipped") and "continues one other" in done["connect c -> b"]
-    assert 'inherit_coding_folder="a"' in ws.source("b")
-    assert dict((c.label, st) for c, st in s.apply("app")[0])["connect a -> b"] == "unchanged"
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    assert ("connect a -> b", "continues code") in [(c.label, st) for c, st in s.apply("app")[0]]
+    assert ws.construct().get_config("b").get("inherit_coding_folder") == "a"
 
 
-def test_a_reply_cannot_change_its_own_chat(ws):
-    s = Session(ws, llm_call=FakeLLM("### model: app -> openai/x\n### connect: other -> app"))
-    ws.add_node("other", "x", {"model_type": "template"})
-    s.create_chat("app", "Build.")
-    s.reply("app")
-    assert all(st.startswith("skipped") for _, st in s.apply("app")[0])
+def test_an_output_cannot_connect_into_its_own_prompt(ws):
+    ws.add_node("notes", "x", {"model_type": "template"})
+    s = Session(ws, llm_call=FakeLLM("### connect: notes -> app\n"))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    assert s.apply("app")[0][0][1].startswith("skipped")
 
 
-def test_the_system_message_is_pm_code_md(ws):
-    llm = FakeLLM("A", "B")
+def test_build_applies_outputs_until_nothing_changes(ws):
+    llm = FakeLLM("### prompt: storage\nPick storage.", "Use sqlite.")
     s = Session(ws, llm_call=llm)
-    s.create_chat("app", "Build.")
-    s.reply("app")
-    assert llm.calls[0][0] == {"role": "system", "content": DEFAULT_INSTRUCTIONS.strip()}
-    (ws.root / "PM_CODE.md").write_text("Project rules.")
-    s.reply("app")
-    assert llm.calls[1][0] == {"role": "system", "content": "Project rules."}
+    s.create_prompt("app", "Build.")
+    rounds = []
+    n = s.build(rounds=5, report=lambda i, applied, results: rounds.append([st for _, _, st in applied]))
+    assert n == 2 and rounds == [["created"], ["exists"]]
+    assert ws.output("storage") == "Use sqlite." and len(llm.prompts) == 2
 
 
-def test_old_chats_are_migrated(ws):
-    old_guide = ("## How to finish\nYou are one chat in a pipeline that builds software.\n\n### coding_agent: <name>\n"
-                 "<task>\n\nEvery new node also receives your\nwhole answer, so do not repeat shared context in each one.")
-    body = f"Build.\n\n{OUTLINE}\n\n{old_guide}\n\nInput from notes:\n{{{{ ref('notes') }}}}"
+def test_pm_code_md_carries_the_latest_promptmap_skill(ws):
+    skill = skill_text()
+    assert skill and "# promptmap" in skill and not skill.startswith("---")
+    s = Session(ws, llm_call=FakeLLM("A", "B"))
+    s.create_prompt("app", "Build.")
+    path = ws.root / "PM_CODE.md"
+    assert path.read_text() == with_skill(DEFAULT_INSTRUCTIONS)
+    path.write_text(path.read_text().replace(skill, "old skill") + "\nMy rule.\n")
+    s.build(rounds=1)
+    text = path.read_text()
+    assert skill in text and "old skill" not in text and "My rule." in text
+    assert text.count("BEGIN promptmap skill") == 1
+
+
+def test_chat_era_instructions_are_replaced(ws):
+    (ws.root / "PM_CODE.md").write_text("# pm-code chat instructions\nold")
+    Session(ws).create_prompt("app", "Build.")
+    assert (ws.root / "PM_CODE.md").read_text().startswith("# pm-code instructions")
+
+
+def test_old_chats_become_prompts_with_their_refinements(ws):
+    body = (f"Build.\n\n{OUTLINE}\n\nThe chat 'root' that created this node concluded:\n{{{{ ref('notes') }}}}"
+            "\n\nInput from notes:\n{{ ref('notes') }}")
     ws.add_node("notes", "x", {"model_type": "template"})
-    ws.add_node("old", body, {"model_type": "chat"})
-    ws.add_node("mine", "My own chat.", {"model_type": "chat", "chat_instruction": "Be brief."})
+    ws.add_node("old", body, {"model_type": "chat", "chat_instruction_file": "PM_CODE.md"})
+    ws.add_node("mine", "My own chat.", {"model_type": "chat"})
     s = Session(ws)
-    assert s.sync_all() == ["old"]
+    s.ws.chat_history = lambda name: [{"role": "user", "content": "Use sqlite."},
+                                      {"role": "assistant", "content": "ok"}]
+    assert s.migrate_chats() == ["old"]
+    assert s.migrate_chats() == []
+    config = ws.construct().get_config("old")
+    assert "model_type" not in config and "chat_instruction_file" not in config
+    assert config.get("warm_start") is True
     src = ws.source("old")
-    assert "How to finish" not in src and "ref('notes')" in src and s.intent("old") == "Build."
-    assert 'chat_instruction_file="PM_CODE.md"' in src
-    assert "Be brief." in ws.source("mine")  # chats pm-code did not write are left alone
-    assert s.sync_all() == []
+    assert "Build.\n\nRefinements, in order (later ones win):\n- Use sqlite." in src
+    assert "The prompt 'root'" in src and "Input from notes" in src
+    assert src.rstrip().endswith(PREVIOUS_BLOCK)
+    assert ws.construct().get_config("mine").get("model_type") == "chat"
+    assert [n["name"] for n in s.prompts()] == ["old"]
 
 
-def test_intent_is_the_prompt_files_first_message(ws):
-    s = Session(ws)
-    s.create_chat("app", "Build a todo app.\nIn python.")
-    assert s.intent("app") == "Build a todo app.\nIn python."
-    llm = FakeLLM("A", "B")
-    s.run_kwargs = {"llm_call": llm}
-    s.reply("app")
-    s.reply("app", "smaller")
-    first, *rest = [m for m in llm.calls[-1] if m["role"] != "system"]
-    assert first["role"] == "user" and first["content"].strip().startswith("Build a todo app.")
-    assert rest == [{"role": "assistant", "content": "A"}, {"role": "user", "content": "smaller"}]
-
-
-def test_nearby_orders_by_map_distance_and_skips_cycles(ws):
-    s = Session(ws)
-    for name, body in {"far": "x", "near": "{{ ref('far') }}", "lone": "y"}.items():
-        ws.add_node(name, body, {"model_type": "template"})
-    s.create_chat("app", "Build.")
-    ws.connect("near", "app")
-    ws.add_node("child", "{{ ref('app') }}", {"model_type": "template"})
-    assert s.nearby("app") == ["near", "far", "lone"]
-
-
-def test_slash_connect_and_model(ws, monkeypatch):
+def test_cli_writes_the_instruction_and_builds(tmp_path, monkeypatch):
+    import promptmap_code.session as session_mod
     from promptmap_code import cli
 
-    s = Session(ws)
-    ws.add_node("notes", "x", {"model_type": "template"})
-    s.create_chat("app", "Build.")
-    monkeypatch.setattr(cli, "_choose", lambda label, options, allow_custom=False: options[0])
-    cli.tool_connect(s, "app", "")
-    src = ws.source("app")
-    assert "ref('notes')" in src and "How to finish" not in src
-    assert s.intent("app") == "Build."
-    cli.tool_model(s, "app", "openai/gpt-5")
-    assert s.model_of("app") == "openai/gpt-5"
-    cli.tool_model(s, "app", "default")
-    assert s.model_of("app") == ""
+    llm = FakeLLM("### coding_agent: build_cli\nCreate todo.py.")
+
+    class TestSession(session_mod.Session):
+        def __init__(self, ws, **kw):
+            super().__init__(ws, llm_call=llm)
+
+        def _run(self, select, **kw):  # prompts only: coding agents are not run in tests
+            return super()._run([n["name"] for n in self.prompts()], **kw)
+
+    monkeypatch.setattr(session_mod, "Session", TestSession)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    args = ["--root", str(tmp_path), "-m", "anthropic/claude-sonnet-5-5"]
+    result = CliRunner().invoke(cli.main, ["build a todo CLI", *args])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "map" / "plan.pmcode.prompt").read_text().count("build a todo CLI") == 1
+    assert (tmp_path / "map" / "plan" / "build_cli.coding.prompt").exists()
+    assert "created coding_agent build_cli" in result.output
+    again = CliRunner().invoke(cli.main, ["again", *args])
+    assert again.exit_code == 2 and "already exists" in again.output
+    rebuilt = CliRunner().invoke(cli.main, args)
+    assert rebuilt.exit_code == 0 and len(llm.prompts) == 1  # nothing changed: reused
 
 
-def test_resolve_tool_takes_unique_prefixes(monkeypatch):
+def test_cli_without_prompts_asks_for_an_instruction(tmp_path, monkeypatch):
     from promptmap_code import cli
 
-    assert cli.resolve_tool("/con notes") == ("connect", "notes")
-    assert cli.resolve_tool("/model openai/x") == ("model", "openai/x")
-    monkeypatch.setattr(cli, "_choose", lambda label, options, allow_custom=False: options[-1])
-    assert cli.resolve_tool("/")[0] == "help"  # bare '/' opens the list
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    result = CliRunner().invoke(cli.main, ["--root", str(tmp_path), "-m", "anthropic/claude-sonnet-5-5"])
+    assert result.exit_code == 2 and "pm-code \"<what to build>\"" in result.output
 
 
 def test_cli_needs_a_model(tmp_path, monkeypatch):
@@ -256,6 +256,7 @@ def test_cli_needs_a_model(tmp_path, monkeypatch):
     monkeypatch.delenv("MSWEA_MODEL_NAME", raising=False)
     result = CliRunner().invoke(cli.main, ["--root", str(tmp_path)])
     assert result.exit_code == 2 and "no model" in result.output
+
 
 
 def test_run_reports_progress(ws):
@@ -320,6 +321,23 @@ def test_cli_loads_the_project_env(tmp_path, monkeypatch):
 
     monkeypatch.delenv("SARVAM_API_KEY", raising=False)
     (tmp_path / ".env").write_text("SARVAM_API_KEY=from-dotenv\n")
-    result = CliRunner().invoke(cli.main, ["--root", str(tmp_path), "-m", "sarvam/sarvam-m"], input="\n")
-    assert result.exit_code == 0, result.output
+    result = CliRunner().invoke(cli.main, ["--root", str(tmp_path), "-m", "sarvam/sarvam-m"])
+    assert result.exit_code == 2 and "no pm-code prompts" in result.output
     assert os.environ.pop("SARVAM_API_KEY") == "from-dotenv"
+
+
+def test_a_new_prompt_is_tagged_pmcode(ws):
+    Session(ws).create_prompt("app", "Build.")
+    assert (ws.root / "map" / "app.pmcode.prompt").is_file()
+
+
+def test_tag_files_renames_what_pm_code_wrote(ws):
+    ws.add_node("plan", f"Plan.\n\n{OUTLINE}\n\n{PREVIOUS_BLOCK}", {"warm_start": True})
+    ws.add_coding_agent_node("build", f"Build.\n\n{OUTLINE}\n\n{{{{ ref('plan') }}}}", folder="plan")
+    ws.add_node("mine", "My own prompt.")
+    s = Session(ws)
+    assert sorted(s.tag_files()) == [("plan.prompt", "plan.pmcode.prompt"),
+                                     ("plan/build.prompt", "plan/build.coding.prompt")]
+    assert (ws.root / "map" / "mine.prompt").is_file()
+    assert s.tag_files() == []
+    assert {n["name"] for n in ws.nodes()} == {"plan", "build", "mine"}

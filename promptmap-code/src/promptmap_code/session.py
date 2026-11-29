@@ -1,162 +1,266 @@
 """
-pm-code's model of a project: chats you refine, and the pm tools their final replies call.
+pm-code's model of a project: plain ``.prompt`` files whose outputs call pm tools.
 
-A chat, in four parts
----------------------
-0. **Instructions** (the system message): what a chat can and cannot do,
-   and how to call pm tools.  Every pm-code chat has
-   ``chat_instruction_file="PM_CODE.md"``, so they all read the project's
-   ``PM_CODE.md`` on every run; pm-code writes :data:`DEFAULT_INSTRUCTIONS`
-   there when the file is missing.  Edit it to change what every chat is
-   told.  The ``.prompt`` file holds none of it.
-1. **Original intent.** The chat's ``.prompt`` file is the first user message
-   of the conversation: what the user set out to get, in their own words, as
-   typed when the chat was created.  It is rendered fresh on every run (with
-   its ``ref()``s), so changing what the chat reads — ``/connect`` — changes
-   this message, never the history.
-2. **Refinements.** Every follow-up the user types after that is a
-   refinement of the intent.  Follow-ups and replies live in the run
-   database (``chat_turns``), not in the file; the chat always answers with
-   its complete, updated answer.
-3. **pm tools.** Only the chat's **last** reply is evaluated, when the user
-   says ``/done``.  Headings in it call pm tools (:data:`OUTPUT_TOOLS`)::
+A pm-code prompt
+----------------
+A normal promptmap prompt (no ``model_type``) with ``warm_start=true``::
 
-       ### coding_agent: build_cli
-       Create todo.py with add, list and done commands.
+    {{ config(warm_start=true, promptfiles=["pm_code"]) }}
+    Build a todo CLI.
 
-       ### chat: storage
-       Work out how tasks are stored.
+    Where you are in the pipeline:
+    {{ org_outline(up=0, used_by=False) }}
 
-       ### connect: storage -> build_cli
-       ### model: build_cli -> anthropic/claude-sonnet-5-5
+    {% if previous %}
+    <previous_input>...the last run's input...</previous_input>
+    Your last version (revise it, don't restart):
+    <previous_output>...the last run's output...</previous_output>
+    {% endif %}
 
-   New nodes go in the chat's own folder (``<chat's folder>/<chat>/``) with
-   ``{{ ref('<chat>') }}``, so each reads the chat's whole answer.  At most
-   :data:`MAX_CODING_AGENTS` coding agents and :data:`MAX_CHATS` chats.
-   Earlier replies are never evaluated: a draft that named nodes creates none.
+- **Instructions** come from the project's ``PM_CODE.md``, attached as the
+  ``pm_code`` promptfile (its text goes into the prompt).  pm-code writes
+  :data:`DEFAULT_INSTRUCTIONS` there when missing and keeps a block of
+  promptmap's SKILL.md at its end.
+- **The text** is the user's intent, in their words.  Edit the file to refine it.
+- **previous**: once the prompt has run, the next run sees its last input and
+  output, so an edit revises the answer instead of starting over.
+  :func:`cache_check` reuses the last answer when nothing above the previous
+  block changed, so reading ``previous`` does not make every run a cache miss.
 
-The map
--------
-Every node pm-code writes carries ``{{ org_outline(up=0, used_by=False) }}``:
-a bullet map of where it sits — itself and the nodes it was built from.
-``up=0, used_by=False`` keeps consumers out, so creating a chat's children
-does not change the chat's own prompt (which would regenerate its reply).
-:meth:`Session.nearby` orders other nodes by distance in that map, for the
-``/connect`` picker.
+pm tools
+--------
+The headings in a prompt's output call pm tools (:data:`OUTPUT_TOOLS`).  A node
+that already exists is never rewritten, so edits to its file are kept::
+
+    ### coding_agent: build_cli
+    Create todo.py with add, list and done commands.
+
+    ### prompt: storage
+    Work out how tasks are stored.
+
+    ### connect: storage -> build_cli
+
+Files are tagged by what they do: ``<name>.pmcode.prompt`` for prompts whose
+output calls pm tools, ``<name>.coding.prompt`` for coding agents (the workers
+at the bottom).  The tag is not part of the node name: ``ref('plan')`` reads
+``plan.pmcode.prompt``.
+
+New nodes go in the prompt's own folder (``<prompt's folder>/<prompt>/``) with
+``{{ ref('<prompt>') }}``, so each reads the whole output.  At most
+:data:`MAX_CODING_AGENTS` coding agents and :data:`MAX_PROMPTS` prompts.
+Everything else is edited in the files.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
-from promptmap.workspace import Workspace, WorkspaceError
+from promptmap.workspace import Workspace, WorkspaceError, split_config
 
 MAX_CODING_AGENTS = 5
-MAX_CHATS = 5
+MAX_PROMPTS = 5
 
-#: The tools a chat's last reply can call, as ``### <tool>: <argument>`` headings.
+#: The tools a prompt's output can call, as ``### <tool>: <argument>`` headings.
 OUTPUT_TOOLS = {
-    "coding_agent": "create (or update) a coding agent: '### coding_agent: <name>', the task under it",
-    "chat": "create (or update) a chat: '### chat: <name>', what it should work out under it",
+    "coding_agent": "create a coding agent: '### coding_agent: <name>', the task under it",
+    "prompt": "create a prompt: '### prompt: <name>', what it should work out under it",
     "connect": "feed one node's output into another; between two coding agents the downstream one continues "
                "the upstream's code: '### connect: <upstream> -> <downstream>'",
-    "model": "set a node's model: '### model: <node> -> <provider>/<model>'",
 }
 
 #: The map line added to every node pm-code writes.
 OUTLINE = "Where you are in the pipeline:\n{{ org_outline(up=0, used_by=False) }}"
 
-#: The project file every pm-code chat reads as its system message.
+#: Splits a rendered prompt into its fresh input and the previous run's block.
+PREVIOUS_MARK = "<previous_input>"
+
+#: Every pm-code prompt ends with this: its last input and output, once it has run.
+#: The last input is cut at its own previous block, so inputs never nest.
+PREVIOUS_BLOCK = (
+    "{% if previous %}\n"
+    f"{PREVIOUS_MARK}\n"
+    f"{{{{ previous.prompt.split('{PREVIOUS_MARK}')[0] | trim }}}}\n"
+    "</previous_input>\n"
+    "Your last version (revise it, don't restart):\n"
+    "<previous_output>\n"
+    "{{ previous.output }}\n"
+    "</previous_output>\n"
+    "{% endif %}"
+)
+
+#: The project file every pm-code prompt gets as its instructions.
 INSTRUCTIONS_FILE = "PM_CODE.md"
+#: The promptfile name it is attached under.
+INSTRUCTIONS_PROMPTFILE = "pm_code"
+#: File tags (``<name>.<tag>.prompt``): prompts whose outputs call pm tools, and coding agents.
+PMCODE_TAG = "pmcode"
+CODING_TAG = "coding"
 
-#: What PM_CODE.md starts as: what a chat can and cannot do, and the pm tools.
+#: The config of every pm-code prompt.
+PROMPT_CONFIG = {"warm_start": True, "promptfiles": [INSTRUCTIONS_PROMPTFILE]}
+
+#: What PM_CODE.md starts as: what a prompt is, and the pm tools.
 DEFAULT_INSTRUCTIONS = """\
-# pm-code chat instructions
+# pm-code instructions
 
-You are a chat in pm-code, a tool that builds software as a promptmap pipeline of
-chats and coding agents. This file is your system message; the user can edit it.
+You are one prompt in pm-code, a tool that builds software as a promptmap pipeline of
+prompts and coding agents. This file is attached to every prompt; the user can edit it.
 
-## The conversation
-- The first user message is the user's **original intent**, followed by a map of where
-  you sit in the pipeline and the outputs of nodes you read.
-- Every later user message **refines** that intent. Where they conflict, the later one wins.
-- Only your **latest reply** is used. Always reply with the complete, updated answer,
-  never just the changes.
+## Your input
+- The user's **intent**, in their words, then a map of where you sit in the pipeline and
+  the outputs of the nodes you read.
+- Once you have run, your **last input and output**. The user edits the intent to refine it:
+  revise your last output to fit the new input instead of starting over. Where the two
+  conflict, the new input wins.
+- Always answer with the complete, updated answer, never just the changes.
 
 ## You can
-- Discuss, plan and decide with the user; ask questions when the intent is unclear.
-- Use what your first message contains: the intent, the map, connected nodes' outputs.
-- Call pm tools, by ending your reply with the headings below. They run when the user
-  types /done, and only the ones in your latest reply: repeat every heading you still want.
+- Plan and decide: there is no conversation, so make reasonable choices and state them.
+  List open questions under a "Questions" heading; the user answers them by editing the input.
+- Call pm tools, by ending your answer with the headings below.
 
 ## You cannot
 - Write, run or test code. Only coding agents change code.
-- See the project's files, the code folder or coding agents' results, unless a node
-  that holds them is connected to you.
+- See the project's files or coding agents' results, unless a node that holds them is
+  connected to you.
 - Browse the web or call APIs.
-- Change your own inputs or model. The user does that with /connect and /model.
 
 ## pm tools
 
 ### coding_agent: <name>
-<one self-contained coding task: what to build or change, file paths from the project root>
+<one self-contained coding task: what to build or change, file paths from the code folder>
 
-### chat: <name>
-<a part that needs its own discussion: what that chat should work out>
+### prompt: <name>
+<a part that needs its own thinking: what that prompt should work out>
 
 ### connect: <upstream node> -> <downstream node>
 
-### model: <node> -> <provider>/<model>
-
-- Give 1 to 5 coding_agent headings, chat headings only where a part is still open, and
-  connect / model only when needed. Names use letters, digits, '_' and '-'.
-- Every node you create receives your whole latest answer, so do not repeat shared
-  context in each task.
-- A coding agent works on a scratch copy and its files are written into the project when
-  it finishes. One connected to another coding agent continues that agent's code; one
+- Give 1 to 5 coding_agent headings, prompt headings only where a part is still open, and
+  connect only when needed. Names use letters, digits, '_' and '-'.
+- Every node you create receives your whole answer, so do not repeat shared context in
+  each task.
+- A coding agent works on a scratch copy and its files are written into the code folder
+  when it finishes. One connected to another coding agent continues that agent's code; one
   connected to none starts from an empty folder. Unconnected coding agents run at the same
   time: give them separate folders.
 - A coding agent continues at most one other, so chain dependent steps (a -> b -> c).
-- model sets the LLM that runs a node (for a coding agent: the agent writing the code).
-  It is not a model the software you are designing calls; put that in the task text.
-- You cannot connect into, or set the model of, yourself.
+- You cannot connect into yourself.
 """
 
-#: The "## How to finish" guide pm-code 0.2.0-0.2.2 wrote into chats' .prompt files.
-_OLD_GUIDE = re.compile(r"\n*## How to finish\nYou are one chat in a pipeline.*?shared context in each one\.\n?",
-                        re.DOTALL)
+#: The PM_CODE.md pm-code 0.2.x wrote for chats; replaced by DEFAULT_INSTRUCTIONS if unedited.
+_OLD_INSTRUCTIONS_START = "# pm-code chat instructions\n"
+
+# -- the promptmap skill, kept at the end of PM_CODE.md ------------------------------
+
+#: The promptmap skill shipped with pm-code (a link to the repo's skills/promptmap/SKILL.md).
+SKILL_FILE = "promptmap_skill.md"
+_SKILL_BEGIN = ("<!-- BEGIN promptmap skill: pm-code rewrites this block on every run "
+                "from promptmap's SKILL.md; edit outside it -->")
+_SKILL_END = "<!-- END promptmap skill -->"
+_SKILL_BLOCK = re.compile(re.escape(_SKILL_BEGIN) + r".*?" + re.escape(_SKILL_END) + r"\n?", re.DOTALL)
+_FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
+
+
+def skill_text() -> str | None:
+    """promptmap's SKILL.md without its frontmatter, or None when pm-code was installed without it."""
+    path = Path(__file__).with_name(SKILL_FILE)
+    if not path.is_file():
+        return None
+    return _FRONTMATTER.sub("", path.read_text(encoding="utf-8")).strip()
+
+
+def skill_block() -> str:
+    """The marked block of :func:`skill_text` that PM_CODE.md ends with; "" without a skill."""
+    text = skill_text()
+    if not text:
+        return ""
+    return (f"{_SKILL_BEGIN}\n# Background: the promptmap skill\n\n"
+            "How promptmap works, for designing the pipeline. You cannot run the commands it "
+            "mentions: act through pm tools.\n\n"
+            f"{text}\n{_SKILL_END}\n")
+
+
+def with_skill(instructions: str) -> str:
+    """*instructions* with the promptmap skill block replaced by (or ending in) the current one."""
+    base = _SKILL_BLOCK.sub("", instructions).rstrip()
+    block = skill_block()
+    return f"{base}\n\n{block}" if block else base + "\n"
 
 
 def ensure_instructions(root) -> bool:
-    """Write :data:`DEFAULT_INSTRUCTIONS` to ``<root>/PM_CODE.md`` if missing; True when written."""
-    from pathlib import Path
+    """Write :data:`DEFAULT_INSTRUCTIONS` to ``<root>/PM_CODE.md`` if missing; True when written.
 
-    path = Path(root) / INSTRUCTIONS_FILE
+    An unedited chat-era PM_CODE.md counts as missing.  Either way the skill
+    block is brought up to date, and ``promptfiles.yml`` attaches the file as
+    ``pm_code`` so ``promptmap run`` gives prompts the same instructions.
+    """
+    root = Path(root)
+    path = root / INSTRUCTIONS_FILE
+    _ensure_promptfile(root)
     if path.exists():
+        current = path.read_text(encoding="utf-8")
+        if current.startswith(_OLD_INSTRUCTIONS_START):
+            path.write_text(with_skill(DEFAULT_INSTRUCTIONS), encoding="utf-8")
+            return True
+        updated = with_skill(current)
+        if updated != current:
+            path.write_text(updated, encoding="utf-8")
         return False
-    path.write_text(DEFAULT_INSTRUCTIONS, encoding="utf-8")
+    path.write_text(with_skill(DEFAULT_INSTRUCTIONS), encoding="utf-8")
     return True
 
 
-_HEADING = re.compile(r"^#{2,4}[ \t]*(coding_agent|chat|connect|model)[ \t]*:[ \t]*(.+?)[ \t]*$",
+def _ensure_promptfile(root: Path) -> None:
+    """Add ``pm_code: PM_CODE.md`` to promptfiles.yml, keeping what is there."""
+    from promptmap.project_values import PROMPTFILES_FILE, load_values
+
+    path = root / PROMPTFILES_FILE
+    if path.exists() and INSTRUCTIONS_PROMPTFILE in load_values(path):
+        return
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    sep = "" if not text or text.endswith("\n") else "\n"
+    path.write_text(f"{text}{sep}{INSTRUCTIONS_PROMPTFILE}: {INSTRUCTIONS_FILE}\n", encoding="utf-8")
+
+
+# -- caching: reading previous should not make every run a miss ------------------------------
+
+def fresh_input(prompt: str) -> str:
+    """The part of a rendered prompt above its previous block."""
+    return str(prompt).split(PREVIOUS_MARK, 1)[0].strip()
+
+
+def cache_check(prompt: str, previous) -> bool:
+    """Reuse the last answer when the input above the previous block is unchanged.
+
+    Only pm-code prompts carry the mark; for any other prompt this says no,
+    so promptmap calls the model as usual.
+    """
+    last = str(getattr(previous, "prompt", "") or "")
+    if PREVIOUS_MARK not in prompt:
+        return False
+    return fresh_input(prompt) == fresh_input(last)
+
+
+# -- parsing pm tool calls ------------------------------------------------------------------
+
+#: ``chat`` is read as ``prompt``: outputs from pm-code 0.2.x name chats.
+_HEADING = re.compile(r"^#{2,4}[ \t]*(coding_agent|prompt|chat|connect)[ \t]*:[ \t]*(.+?)[ \t]*$",
                       re.IGNORECASE | re.MULTILINE)
 _NAME = re.compile(r"^`?([A-Za-z0-9_-]+)`?$")
-#: A ref() block ``Workspace.connect`` appends: "Input from x:\n{{ ref('x') }}".
-_CONNECTED = re.compile(r"^Input from [^\n]*:\n\{\{ ref\('[^']+'\) \}\}$", re.MULTILINE)
-_ARROW = re.compile(r"^`?([A-Za-z0-9_-]+)`?\s*->\s*`?([^`\s]+)`?$")
+_ARROW = re.compile(r"^`?([A-Za-z0-9_-]+)`?\s*->\s*`?([A-Za-z0-9_-]+)`?$")
 
 
 @dataclass
 class Call:
-    """One pm tool call from a chat's last reply."""
+    """One pm tool call from a prompt's output."""
 
     tool: str  # a key of OUTPUT_TOOLS
-    name: str  # the node created / connected from / given a model
-    text: str = ""  # coding_agent task or chat request
-    target: str = ""  # connect: the downstream node; model: "provider/model"
+    name: str  # the node created / connected from
+    text: str = ""  # coding_agent task or prompt request
+    target: str = ""  # connect: the downstream node
 
     @property
     def label(self) -> str:
@@ -170,18 +274,20 @@ class Plan:
     dropped: list[str]
 
 
-def parse_plan(reply: str) -> Plan:
-    """The pm tool calls (``### tool: argument`` headings) in *reply*."""
-    matches = list(_HEADING.finditer(reply or ""))
+def parse_plan(output: str) -> Plan:
+    """The pm tool calls (``### tool: argument`` headings) in *output*."""
+    output = output or ""
+    matches = list(_HEADING.finditer(output))
     calls: list[Call] = []
     dropped: list[str] = []
     created: set[str] = set()
-    counts = {"coding_agent": 0, "chat": 0}
-    limits = {"coding_agent": MAX_CODING_AGENTS, "chat": MAX_CHATS}
+    counts = {"coding_agent": 0, "prompt": 0}
+    limits = {"coding_agent": MAX_CODING_AGENTS, "prompt": MAX_PROMPTS}
     for i, m in enumerate(matches):
         tool, arg = m.group(1).lower(), m.group(2)
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(reply)
-        text = reply[m.end():end].strip()
+        tool = "prompt" if tool == "chat" else tool
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(output)
+        text = output[m.end():end].strip()
         if tool in counts:
             name = _NAME.match(arg)
             if not name:
@@ -201,18 +307,18 @@ def parse_plan(reply: str) -> Plan:
             if pair:
                 calls.append(Call(tool, pair.group(1), target=pair.group(2)))
             else:
-                dropped.append(f"{tool} {arg}: expected '<node> -> <{'node' if tool == 'connect' else 'provider/model'}>'")
+                dropped.append(f"{tool} {arg}: expected '<node> -> <node>'")
     return Plan(calls, dropped)
 
 
-def chat_body(intent: str, parent: str | None = None) -> str:
-    """A chat's ``.prompt`` text: the original intent, the map and the parent's answer.
+# -- node bodies ------------------------------------------------------------------------------
 
-    The instructions are not here: they are the system message, from PM_CODE.md.
-    """
+def prompt_body(intent: str, parent: str | None = None) -> str:
+    """A pm-code prompt's text: the intent, the map, the parent's output, then the previous block."""
     parts = [intent.strip(), OUTLINE]
     if parent:
         parts.append(_ref_block(parent))
+    parts.append(PREVIOUS_BLOCK)
     return "\n\n".join(parts)
 
 
@@ -221,11 +327,19 @@ def coding_agent_body(task: str, parent: str) -> str:
 
 
 def _ref_block(parent: str) -> str:
-    return f"The chat '{parent}' that created this node concluded:\n{{{{ ref('{parent}') }}}}"
+    return f"The prompt '{parent}' that created this node concluded:\n{{{{ ref('{parent}') }}}}"
+
+
+def previous_last(body: str) -> str:
+    """*body* with its previous block moved to the end (``connect`` appends after it)."""
+    if PREVIOUS_BLOCK not in body:
+        return body
+    rest = "\n\n".join(p.strip() for p in body.split(PREVIOUS_BLOCK) if p.strip())
+    return f"{rest}\n\n{PREVIOUS_BLOCK}\n"
 
 
 class Session:
-    """Chats, their refinements, and the pm tools their last replies call, on a :class:`Workspace`."""
+    """pm-code prompts, the coding agents they create, and runs, on a :class:`Workspace`."""
 
     def __init__(self, workspace: Workspace, progress: Callable[[str, str, str], None] | None = None,
                  **run_kwargs: Any) -> None:
@@ -235,177 +349,112 @@ class Session:
         #: Extra ``promptmap.run`` arguments for every run (tests pass ``llm_call``).
         self.run_kwargs = run_kwargs
 
-    # -- chats -------------------------------------------------------------
+    # -- prompts ------------------------------------------------------------------------
 
-    def chats(self) -> list[dict]:
-        return [n for n in self.ws.nodes() if n["model_type"] == "chat"]
+    def prompts(self) -> list[dict]:
+        """pm-code prompts: plain prompts that carry the pipeline map."""
+        return [n for n in self.ws.nodes() if n["model_type"] not in ("coding_agent", "chat", "template")
+                and OUTLINE in self.ws.source(n["name"])]
 
-    def is_chat(self, name: str) -> bool:
-        return any(n["name"] == name for n in self.chats())
-
-    def create_chat(self, name: str, intent: str, parent: str | None = None) -> None:
-        """A new chat whose ``.prompt`` file starts with *intent*: the user's original intent."""
-        folder = self.child_folder(parent) if parent else ""
-        self._add_chat(name, chat_body(intent, parent), folder)
-
-    def _add_chat(self, name: str, body: str, folder: str) -> None:
+    def create_prompt(self, name: str, intent: str, folder: str = "") -> None:
+        """A new pm-code prompt whose text starts with *intent*."""
         ensure_instructions(self.ws.root)
-        self.ws.add_node(name, body, {"model_type": "chat", "chat_instruction_file": INSTRUCTIONS_FILE}, folder)
+        self.ws.add_node(name, prompt_body(intent), dict(PROMPT_CONFIG), folder, tag=PMCODE_TAG)
 
-    def instructions_path(self):
+    def instructions_path(self) -> Path:
         return self.ws.root / INSTRUCTIONS_FILE
 
-    def sync_chat(self, name: str) -> bool:
-        """Bring a chat pm-code wrote up to date: PM_CODE.md as its system message, no guide in its text.
+    def migrate_chats(self) -> list[str]:
+        """Turn chats pm-code 0.2.x wrote into pm-code prompts; the names changed.
 
-        Chats from pm-code 0.2.0-0.2.2 carry a "## How to finish" guide in their
-        .prompt file and no ``chat_instruction_file``.  Chats pm-code did not
-        write (no map line in their text) are left alone.  True when changed.
+        The chat's refinements (stored in the run database) are folded into
+        its text, so its intent is kept.  Chats pm-code did not write (no map
+        line) are left alone.
         """
-        from promptmap.workspace import split_config
-
-        body = split_config(self.ws.source(name))[1]
-        if OUTLINE not in body:
-            return False
-        changed = False
-        stripped = _OLD_GUIDE.sub("\n", body).rstrip() + "\n"
-        if stripped != body.rstrip() + "\n":
-            self.ws.set_body(name, stripped)
-            changed = True
-        config = self.ws.construct().get_config(name)
-        if config.get("chat_instruction_file") != INSTRUCTIONS_FILE:
-            ensure_instructions(self.ws.root)
-            self.ws.set_config(name, chat_instruction_file=INSTRUCTIONS_FILE, chat_instruction=None)
-            changed = True
+        changed = []
+        for node in self.ws.nodes():
+            name = node["name"]
+            if node["model_type"] != "chat":
+                continue
+            body = split_config(self.ws.source(name))[1]
+            if OUTLINE not in body:
+                continue
+            intent, _, rest = body.partition("\n\n" + OUTLINE)
+            refinements = [t["content"].strip() for t in self.ws.chat_history(name)
+                           if t.get("role") == "user" and t.get("content", "").strip()]
+            if refinements:
+                intent = intent.rstrip() + "\n\nRefinements, in order (later ones win):\n" + \
+                         "\n".join(f"- {r}" for r in refinements)
+            rest = rest.replace("The chat '", "The prompt '")
+            new_body = previous_last(f"{intent.strip()}\n\n{OUTLINE}{rest.rstrip()}\n\n{PREVIOUS_BLOCK}")
+            self.ws.set_body(name, new_body)
+            self.ws.set_config(name, model_type=None, chat_instruction_file=None, chat_instruction=None,
+                               **PROMPT_CONFIG)
+            changed.append(name)
         return changed
 
-    def sync_all(self) -> list[str]:
-        """:meth:`sync_chat` every chat; the names of those changed."""
-        return [n["name"] for n in self.chats() if self.sync_chat(n["name"])]
+    def tag_files(self) -> list[tuple[str, str]]:
+        """Give the files pm-code wrote their tag: ``.pmcode.prompt`` / ``.coding.prompt``.
 
-    def reply(self, name: str, refinement: str | None = None) -> str:
-        """Send a *refinement* of the intent to chat *name*; returns its new, complete answer.
-
-        With none, the chat answers its original intent (first run) or redoes
-        its last reply — e.g. after ``/connect`` or ``/model`` changed what it reads.
+        Only the file moves (same name, same text), so nothing re-runs.
+        Returns ``[(old path, new path)]`` under the map dir.
         """
-        import promptmap
+        from promptmap.executor.graph import _prompt_name
 
-        ensure_instructions(self.ws.root)
-        kwargs = {"chat_input": {name: refinement}} if refinement else {}
-        value = self._run([name], **kwargs).get(name)
-        if isinstance(value, promptmap.ModelError):
-            raise WorkspaceError(value.message)
-        if isinstance(value, promptmap.ModelStatus):
-            raise WorkspaceError(f"'{name}' was {value.value}.")
-        return self.ws.output(name) or str(value)
+        map_path = self.ws.root / self.ws.map_dir
+        prompts = {n["name"] for n in self.prompts()}
+        moved = []
+        for node in self.ws.nodes():
+            name, path = node["name"], node["path"]
+            if name in prompts:
+                tag = PMCODE_TAG
+            elif node["model_type"] == "coding_agent" and OUTLINE in self.ws.source(name):
+                tag = CODING_TAG
+            else:
+                continue
+            src = map_path / path
+            ext = ".prompt.jinja" if src.name.endswith(".prompt.jinja") else ".prompt"
+            dst = src.with_name(f"{name}.{tag}{ext}")
+            if src == dst or dst.exists() or _prompt_name(dst) != name:
+                continue
+            src.rename(dst)
+            moved.append((path, dst.relative_to(map_path).as_posix()))
+        return moved
 
-    def intent(self, name: str) -> str:
-        """The chat's original intent: its ``.prompt`` text, before the map and the finish guide."""
-        from promptmap.workspace import split_config
+    # -- what an output calls -------------------------------------------------------------
 
-        body = split_config(self.ws.source(name))[1]
-        return body.split("\n\n" + OUTLINE, 1)[0].strip()
-
-    def history(self, name: str) -> list[dict]:
-        return self.ws.chat_history(name)
-
-    def final(self, name: str) -> str | None:
-        """The chat's last reply: the only one whose pm tool calls are evaluated."""
-        return self.ws.output(name)
-
-    # -- slash tools ----------------------------------------------------------
-
-    def connect_into(self, chat: str, upstream: str) -> str:
-        """Make *chat* read *upstream*: a ref() added after its intent. Returns what was added."""
-        self.sync_chat(chat)
-        return self.ws.connect(upstream, chat)
-
-    def set_model(self, name: str, provider: str, model: str) -> None:
-        """Give node *name* its own model; empty values go back to the project's.
-
-        Coding agents read ``agent_model="provider/model"``; chats and other
-        LLM nodes read ``provider=`` / ``model=``.
-        """
-        if self._node(name)["model_type"] == "coding_agent":
-            self.ws.set_config(name, agent_model=f"{provider}/{model}" if provider and model else None)
-        else:
-            self.ws.set_config(name, provider=provider or None, model=model or None)
-
-    def model_of(self, name: str) -> str:
-        """The node's own ``provider/model`` from its config, or "" for the project default."""
-        config = self.ws.construct().get_config(name)
-        if config.get("agent_model"):
-            return str(config["agent_model"])
-        provider, model = config.get("provider") or "", config.get("model") or ""
-        return f"{provider}/{model}" if provider and model else model
-
-    def path(self, name: str) -> str:
-        """The node's file, relative to the project root."""
-        return f"{self.ws.map_dir}/{self._node(name)['path']}"
-
-    def nearby(self, name: str) -> list[str]:
-        """Nodes *name* can ``ref()``, nearest first in the bullet map.
-
-        Distance is the number of ref() edges between the two nodes, either
-        direction; ties keep the order the full outline lists them in.  Nodes
-        not connected to *name* come last.  *name* itself, and nodes built on
-        it (a ref to one would make a cycle), are left out.
-        """
-        import networkx as nx
-
-        from promptmap.template_functions import dag_from_specs
-
-        c = self.ws.construct()
-        dag = dag_from_specs(c.specs())
-        if name not in dag:
-            return sorted(dag.nodes)
-        distance = nx.single_source_shortest_path_length(dag.to_undirected(), name)
-        outline_order = {n: i for i, n in enumerate(_outline_names(self.outline()))}
-        blocked = nx.descendants(dag, name) | {name}
-        candidates = [n for n in dag.nodes if n not in blocked]
-        return sorted(candidates, key=lambda n: (distance.get(n, len(dag) + 1), outline_order.get(n, len(dag)), n))
-
-    # -- what the last reply calls -----------------------------------------------
-
-    def child_folder(self, chat: str) -> str:
-        path = PurePosixPath(self._node(chat)["path"])
+    def child_folder(self, prompt: str) -> str:
+        path = PurePosixPath(self._node(prompt)["path"])
         parent = "" if str(path.parent) == "." else str(path.parent)
-        return f"{parent}/{chat}" if parent else chat
+        return f"{parent}/{prompt}" if parent else prompt
 
-    def children(self, chat: str) -> list[dict]:
-        """Nodes this chat created: in its folder and ref()ing it."""
-        folder = self.child_folder(chat) + "/"
+    def children(self, prompt: str) -> list[dict]:
+        """Nodes this prompt created: in its folder and ref()ing it."""
+        folder = self.child_folder(prompt) + "/"
         return [n for n in self.ws.nodes(folder)
-                if chat in n["depends_on"] and n["path"].count("/") == folder.count("/")]
+                if prompt in n["depends_on"] and n["path"].count("/") == folder.count("/")]
 
-    def pending(self, chat: str) -> Plan:
-        """The pm tool calls in the chat's last reply, not yet applied."""
-        return parse_plan(self.final(chat) or "")
+    def apply(self, prompt: str) -> tuple[list[tuple[Call, str]], Plan]:
+        """Call the pm tools named in *prompt*'s output.
 
-    def apply(self, chat: str) -> tuple[list[tuple[Call, str]], Plan]:
-        """Call the pm tools named in the chat's last reply.
-
-        Nodes are created first, so connect / model can name them.  Returns
-        ``[(call, "created" | "updated" | "unchanged" | "connected" | "set" | "skipped: why")]``.
+        Nodes are created first, so connect can name them.  Returns
+        ``[(call, "created" | "exists" | "unchanged" | "connected" | "continues code" | "skipped: why")]``.
+        A node that exists is never rewritten: edits to its file are kept.
         """
-        reply = self.final(chat)
-        if reply is None:
-            raise WorkspaceError(f"'{chat}' has no reply yet.")
-        plan = parse_plan(reply)
-        order = {"coding_agent": 0, "chat": 0, "connect": 1, "model": 2}
+        plan = parse_plan(self.ws.output(prompt) or "")
+        order = {"coding_agent": 0, "prompt": 0, "connect": 1}
         done = []
         for call in sorted(plan.calls, key=lambda c: order[c.tool]):
             try:
-                done.append((call, self._apply_one(chat, call)))
+                done.append((call, self._apply_one(prompt, call)))
             except WorkspaceError as exc:
                 done.append((call, f"skipped: {exc}"))
         return done, plan
 
-    def _apply_one(self, chat: str, call: Call) -> str:
+    def _apply_one(self, prompt: str, call: Call) -> str:
         if call.tool == "connect":
-            if call.target == chat:
-                raise WorkspaceError(f"a chat's reply cannot change the chat itself; use /connect in '{chat}'.")
+            if call.target == prompt:
+                raise WorkspaceError(f"an output cannot change its own prompt; edit {self.path(prompt)}.")
             up, down = self._node(call.name), self._node(call.target)
             if up["model_type"] == down["model_type"] == "coding_agent":
                 # Code builds on code: the downstream agent starts from the upstream's tree.
@@ -420,47 +469,60 @@ class Session:
             if call.name in down["depends_on"]:
                 return "unchanged"
             self.ws.connect(call.name, call.target)
+            body = split_config(self.ws.source(call.target))[1]
+            if PREVIOUS_BLOCK in body:
+                self.ws.set_body(call.target, previous_last(body))
             return "connected"
-        if call.tool == "model":
-            if call.name == chat:
-                raise WorkspaceError(f"a chat's reply cannot change the chat itself; use /model in '{chat}'.")
-            provider, _, model = call.target.partition("/")
-            if not model:
-                raise WorkspaceError(f"'{call.target}' is not <provider>/<model>.")
-            self._node(call.name)
-            if self.model_of(call.name) == call.target:
-                return "unchanged"
-            self.set_model(call.name, provider, model)
-            return "set"
 
-        body = coding_agent_body(call.text, chat) if call.tool == "coding_agent" else chat_body(call.text, chat)
-        mine = {n["name"]: n for n in self.children(chat)}
+        is_agent = call.tool == "coding_agent"
+        body = coding_agent_body(call.text, prompt) if is_agent else prompt_body(call.text, prompt)
+        kind = "coding_agent" if is_agent else "prompt"
+        mine = {n["name"]: n for n in self.children(prompt)}
         if call.name in mine:
-            if mine[call.name]["model_type"] != call.tool:
-                raise WorkspaceError(f"it exists as a {mine[call.name]['model_type']}")
-            # Keep the inputs connected since (connect / /connect): they follow the body.
-            body = "\n\n".join([body, *_CONNECTED.findall(self.ws.source(call.name))])
-            if self.ws.source(call.name).endswith(body.rstrip() + "\n"):
-                return "unchanged"
-            self.ws.set_body(call.name, body)
-            if call.tool == "chat":
-                self.sync_chat(call.name)
-            return "updated"
+            # Never rewritten: the file is the user's to edit.  It reads this output through ref().
+            existing_kind = "coding_agent" if mine[call.name]["model_type"] == "coding_agent" else "prompt"
+            if existing_kind != kind:
+                raise WorkspaceError(f"it exists as a {existing_kind}")
+            return "exists"
         existing = {n["name"]: n for n in self.ws.nodes()}
         if call.name in existing:
             raise WorkspaceError(f"'{call.name}' already exists at {existing[call.name]['path']}")
-        folder = self.child_folder(chat)
-        if call.tool == "coding_agent":
-            self.ws.add_coding_agent_node(call.name, body, folder=folder)
+        folder = self.child_folder(prompt)
+        if is_agent:
+            self.ws.add_coding_agent_node(call.name, body, folder=folder, tag=CODING_TAG)
         else:
-            self._add_chat(call.name, body, folder)
+            ensure_instructions(self.ws.root)
+            self.ws.add_node(call.name, body, dict(PROMPT_CONFIG), folder, tag=PMCODE_TAG)
         return "created"
 
-    def run(self, names: list[str]) -> dict[str, Any]:
-        """Run *names* (and their upstream), reporting progress."""
+    # -- running ---------------------------------------------------------------------------
+
+    def run(self, names: list[str] | None = None) -> dict[str, Any]:
+        """Run *names* (and their upstream), or every node, reporting progress."""
         return self._run(names)
 
-    # -- the map ----------------------------------------------------------------
+    def build(self, rounds: int = 5, report: Callable[[int, list[tuple[str, Call, str]], Any], None] | None = None
+              ) -> int:
+        """Run everything, apply every prompt's pm tool calls, and repeat until nothing changes.
+
+        Unchanged nodes are cache hits, so each round runs only what is new.
+        ``report(round, [(prompt, call, status)], results)`` after each round.
+        Returns the number of rounds run.
+        """
+        for i in range(1, rounds + 1):
+            ensure_instructions(self.ws.root)
+            results = self._run(None)
+            applied = []
+            for node in self.prompts():
+                for call, status in self.apply(node["name"])[0]:
+                    applied.append((node["name"], call, status))
+            if report:
+                report(i, applied, results)
+            if not any(s in ("created", "connected", "continues code") for _, _, s in applied):
+                return i
+        return rounds
+
+    # -- the map ----------------------------------------------------------------------------
 
     def outline(self, here: str | None = None) -> str:
         """The bullet map: the whole pipeline, with *here* marked ``[you are here]``."""
@@ -472,7 +534,11 @@ class Session:
             return ""
         return org_outline(TemplateContext(model=here or "", specs=c.specs()))
 
-    # -- helpers ------------------------------------------------------------------
+    def path(self, name: str) -> str:
+        """The node's file, relative to the project root."""
+        return f"{self.ws.map_dir}/{self._node(name)['path']}"
+
+    # -- helpers -------------------------------------------------------------------------------
 
     def _node(self, name: str) -> dict:
         for n in self.ws.nodes():
@@ -480,8 +546,10 @@ class Session:
                 return n
         raise WorkspaceError(f"No node named '{name}'.")
 
-    def _run(self, select: list[str], **kwargs: Any) -> dict[str, Any]:
-        kwargs = {**self.run_kwargs, **kwargs}
+    def _run(self, select: list[str] | None, **kwargs: Any) -> dict[str, Any]:
+        ensure_instructions(self.ws.root)
+        promptfiles = {**self.ws.construct().run_promptfiles(), INSTRUCTIONS_PROMPTFILE: INSTRUCTIONS_FILE}
+        kwargs = {"promptfiles": promptfiles, "cache_check": cache_check, **self.run_kwargs, **kwargs}
         if self.progress is None:
             return self.ws.run(select, **kwargs)
         from promptmap.model_types import progress_listener
@@ -501,13 +569,3 @@ class Session:
                                on_model_done=done, **kwargs)
         finally:
             progress_listener.reset(token)
-
-
-def _outline_names(outline: str) -> list[str]:
-    """Node names in the order an outline lists them."""
-    names = []
-    for line in outline.splitlines():
-        token = line.strip().removeprefix("- ").split(" ", 1)[0]
-        if token and token not in names:
-            names.append(token)
-    return names

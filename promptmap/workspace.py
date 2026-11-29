@@ -15,7 +15,7 @@ same rules hold as for ``promptmap edit`` / ``promptmap rename``::
     print(ws.output("build"))
 
 ``coding_agent`` nodes made here write their result into *code_dir* (default:
-the project root) through their ``project=`` config key.
+``src`` under the project root) through their ``project=`` config key.
 
 Paths are relative to *root*; :meth:`Workspace.run` runs promptmap with *root*
 as the working directory, which is what ``project=`` and promptfiles are
@@ -94,10 +94,10 @@ def _chdir(path: Path) -> Iterator[None]:
 class Workspace:
     """Edit, run and read the nodes of the project at *root*."""
 
-    def __init__(self, root: str | Path = ".", map_dir: str = "map", code_dir: str | Path | None = None) -> None:
+    def __init__(self, root: str | Path = ".", map_dir: str = "map", code_dir: str | Path = "src") -> None:
         self.root = Path(root).resolve()
         self.map_dir = map_dir
-        self.code_dir = (self.root / code_dir).resolve() if code_dir is not None else self.root
+        self.code_dir = (self.root / code_dir).resolve()
 
     # -- reading -----------------------------------------------------------
 
@@ -187,8 +187,12 @@ class Workspace:
 
     # -- editing -------------------------------------------------------------
 
-    def add_node(self, name: str, body: str, config: dict[str, Any] | None = None, folder: str = "") -> Path:
-        """Create node *name* (``<folder>/<name>.prompt``) with *config* and *body*."""
+    def add_node(self, name: str, body: str, config: dict[str, Any] | None = None, folder: str = "",
+                 tag: str | None = None) -> Path:
+        """Create node *name* (``<folder>/<name>[.<tag>].prompt``) with *config* and *body*.
+
+        *tag* only labels the file (``build.coding.prompt`` is still node ``build``).
+        """
         from promptmap.construct import write_config_call
 
         _check_name(name)
@@ -198,7 +202,10 @@ class Workspace:
         folder = folder.strip("/")
         if ".." in Path(folder).parts:
             raise WorkspaceError("folder must stay inside the map directory.")
-        path = f"{folder}/{name}.prompt" if folder else f"{name}.prompt"
+        if tag is not None and not re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", tag):
+            raise WorkspaceError(f"'{tag}' is not a valid tag: use letters, digits, '_' and '-'.")
+        file = f"{name}.{tag}.prompt" if tag else f"{name}.prompt"
+        path = f"{folder}/{file}" if folder else file
         source = write_config_call(body.rstrip() + "\n", {k: v for k, v in (config or {}).items() if v is not None})
         c.models[name] = SourceFile(path, source)
         construct_to_files(c)
@@ -210,6 +217,7 @@ class Workspace:
 
     def add_coding_agent_node(
         self, name: str, task: str, inherit_coding_folder: str | None = None, folder: str = "",
+        tag: str | None = None,
     ) -> Path:
         """A ``coding_agent`` node that writes its result into the code dir."""
         if inherit_coding_folder:
@@ -218,7 +226,7 @@ class Workspace:
             "model_type": "coding_agent",
             "project": self._project_path(),
             "inherit_coding_folder": inherit_coding_folder,
-        }, folder)
+        }, folder, tag)
 
     def set_body(self, name: str, body: str) -> None:
         """Replace the node's text, keeping its ``config()`` call exactly as it is."""

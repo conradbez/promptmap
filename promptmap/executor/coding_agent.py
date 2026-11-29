@@ -72,8 +72,9 @@ rendered prompt:
             then verify.  When upstream's edits there were
             only comments/formatting and the merge means exactly what this
             model's version meant, the verify call is skipped.
-``warm``    the ``.prompt`` file was edited (and ``warm_start`` is on, the
-            default): the previous change set is applied to the
+``warm``    the rendered task changed — the ``.prompt`` file was edited, or
+            an input read through ``ref()`` changed — and ``warm_start`` is
+            on (the default): the previous change set is applied to the
             input tree and the agent continues from there, told how the task
             changed (a diff of the old and new prompt).  Falls back to
             ``miss`` when upstream also edited files this model had changed.
@@ -118,8 +119,8 @@ Config keys (the agent always works in a scratch copy, never in place):
                          this kind; the tree stays in the run database)
 ``project_instructions`` give the agent ``project``'s AGENTS.md (else CLAUDE.md),
                          since it works in a scratch copy (true)
-``warm_start``           after a ``.prompt`` edit, continue from the last result
-                         of the old template instead of starting cold (true;
+``warm_start``           after a ``.prompt`` edit or a ``ref()`` input change,
+                         continue from the last result instead of starting cold (true;
                          ``promptmap clear-cache MODEL`` forces one cold start)
 """
 
@@ -145,7 +146,7 @@ import time
 
 from promptmap.files import Dir, File, FileOutputError, safe_relpath, select_path, split_model_path
 from promptmap import agent_step_cache
-from promptmap.model_types import ModelCall, ModelKind, register_model_kind
+from promptmap.model_types import ModelCall, ModelKind, config_value, register_model_kind
 
 from . import mini_swe
 
@@ -751,15 +752,18 @@ async def _run_coding_agent(rendered: str, call: ModelCall) -> dict:
         reason = "a refresh was forced"
     elif last is None:
         reason = None  # first run: nothing to reuse, nothing to explain
-    elif not last.same_template:
-        # warm_start after a .prompt edit: never reuse as-is, continue from it.
+    elif not last.same_template or (
+        last.prompt != rendered and _truthy(config_value(call.spec, "warm_start", True))
+    ):
+        # warm_start after a .prompt edit, or when a ref() input changed the
+        # rendered task: never reuse as-is, continue from it.
         try:
             warm = await _run_warm(rendered, call, last, base)
         except FileOutputError:
             warm = None
         if warm is not None:
             return warm
-        reason = "the prompt was edited"
+        reason = "the prompt was edited" if not last.same_template else "the task itself changed"
     elif last.prompt != rendered:
         reason = "the task itself changed"
     elif last.inputs != input_hashes(call):

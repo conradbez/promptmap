@@ -246,11 +246,24 @@ def test_llm_verifies_when_no_classifier(tmp_path, agent, llm, monkeypatch, repl
 
 
 def test_changed_prompt_reruns_and_says_why(tmp_path, agent, jev, llm):
-    run(tree(), tmp_path, llm)
-    out = run(tree(), tmp_path, llm, prompt="add the feature, but in feature2.py")
+    run(tree(), tmp_path, llm, warm_start=False)
+    out = run(tree(), tmp_path, llm, prompt="add the feature, but in feature2.py", warm_start=False)
 
     assert out["cache"] == "miss"
     assert "the task itself changed" in agent["tasks"][1]
+
+
+def test_ref_input_change_warm_starts_like_a_prompt_edit(tmp_path, agent, jev, llm):
+    """Same template, different rendered task (a ref() input changed): warm."""
+    run(tree(), tmp_path, llm)
+    seen = {}
+    agent["edit"] = lambda root: seen.update(feature=(root / "feature.py").read_text())
+    out = run(tree(), tmp_path, llm, prompt="add the feature, but in feature2.py")
+
+    assert out["cache"] == "warm"
+    assert seen["feature"] == "FEATURE = True\n"  # started from the previous result
+    assert "ALREADY APPLIED" in agent["tasks"][1]
+    assert "+add the feature, but in feature2.py" in agent["tasks"][1]
 
 
 def test_force_refresh(tmp_path, agent, jev, llm):

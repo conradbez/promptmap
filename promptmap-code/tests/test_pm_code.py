@@ -113,7 +113,7 @@ def test_output_creates_children_that_ref_the_prompt(ws):
     assert [st for _, st in done] == ["created"] * 3
     names = {n["name"]: n for n in ws.nodes()}
     assert names["build_cli"]["path"] == "app/build_cli.coding.prompt"
-    assert names["storage"]["path"] == "app/storage.pmcode.prompt"
+    assert names["storage"]["path"] == "app/storage.chat.prompt"
     assert names["build_cli"]["model_type"] == "coding_agent"
     assert "app" in names["storage"]["depends_on"]
     assert ws.construct().get_config("storage").get("warm_start") is True
@@ -130,8 +130,43 @@ def test_existing_nodes_keep_the_users_edits(ws):
     ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build more."))
     s.run(["app"])
     done = {c.name: st for c, st in s.apply("app")[0]}
-    assert done["build_cli"] == "exists" and "My own line." in ws.source("build_cli")
-    assert "Create todo.py" in ws.source("build_cli")  # the new task reaches it through ref('app')
+    assert done["build_cli"] == "updated" and done["storage"] == "exists"
+    src = ws.source("build_cli")
+    assert "My own line." in src and "Create todo.py" in src
+    assert src.index("Create todo.py") < src.index("[user:app] Create app.py") < src.index(OUTLINE)
+    assert [st for _, st in s.apply("app")[0]] == ["exists"] * 3  # asked once
+
+
+def test_a_changed_task_adds_a_chat_turn_after_the_last_answer(ws):
+    llm = FakeLLM("### prompt: storage\nPick storage.", "Use {{ sqlite }}.",
+                  "### prompt: storage\nPick storage for 1M rows.", "Use postgres.")
+    s = Session(ws, llm_call=llm)
+    s.create_prompt("app", "Build.")
+    assert ws.source("app").split("}}\n", 1)[1].startswith("[user] Build.")
+    s.build(rounds=5)
+    assert ws.source("storage").split("}}\n", 1)[1].startswith("[user:app] Pick storage.")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build big."))
+    rounds = []
+    s.build(rounds=5, report=lambda i, applied, results: rounds.append([st for _, _, st in applied]))
+    assert rounds == [["updated"], ["exists"]]
+    chat = ws.source("storage").split(OUTLINE)[0]
+    assert chat.split("\n\n")[1:3] == ["[agent] {% raw %}Use {{ sqlite }}.{% endraw %}",
+                                       "[user:app] Pick storage for 1M rows."]
+    assert "[user:app] Pick storage for 1M rows." in llm.prompts[-1]
+    assert ws.output("storage") == "Use postgres." and len(llm.prompts) == 4  # no stale re-run
+
+
+def test_chat_helpers():
+    from promptmap_code.session import add_turn, asked_already, parse_chat
+    legacy = "Do x.\nMore.\n\n" + OUTLINE + "\n\nrest"
+    body = add_turn(legacy, "user:p", "Do y.", "did x")
+    assert body.startswith("[user] Do x.\nMore.\n\n[agent] did x\n\n[user:p] Do y.\n\n" + OUTLINE)
+    assert asked_already(body, "user:p", "Do  y.") and not asked_already(body, "user:p", "Do z.")
+    assert asked_already(legacy, "user:p", "Do x.")
+    again = add_turn(body, "user", "Do z.", "did y")
+    assert [w for w, _ in parse_chat(again.split(OUTLINE)[0])] == ["user", "agent", "user:p", "agent", "user"]
+    # A trailing answer is replaced, not stacked.
+    assert add_turn("[user] a\n\n[agent] old", "user", "b", "new") == "[user] a\n\n[agent] new\n\n[user] b\n"
 
 
 def test_connect_keeps_the_previous_block_last(ws):
@@ -232,7 +267,7 @@ def test_cli_writes_the_instruction_and_builds(tmp_path, monkeypatch):
     args = ["--root", str(tmp_path), "-m", "anthropic/claude-sonnet-5-5"]
     result = CliRunner().invoke(cli.main, ["build a todo CLI", *args])
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "map" / "plan.pmcode.prompt").read_text().count("build a todo CLI") == 1
+    assert (tmp_path / "map" / "plan.chat.prompt").read_text().count("build a todo CLI") == 1
     assert (tmp_path / "map" / "plan" / "build_cli.coding.prompt").exists()
     assert "created coding_agent build_cli" in result.output
     again = CliRunner().invoke(cli.main, ["again", *args])
@@ -326,9 +361,9 @@ def test_cli_loads_the_project_env(tmp_path, monkeypatch):
     assert os.environ.pop("SARVAM_API_KEY") == "from-dotenv"
 
 
-def test_a_new_prompt_is_tagged_pmcode(ws):
+def test_a_new_prompt_is_tagged_chat(ws):
     Session(ws).create_prompt("app", "Build.")
-    assert (ws.root / "map" / "app.pmcode.prompt").is_file()
+    assert (ws.root / "map" / "app.chat.prompt").is_file()
 
 
 def test_tag_files_renames_what_pm_code_wrote(ws):
@@ -336,8 +371,14 @@ def test_tag_files_renames_what_pm_code_wrote(ws):
     ws.add_coding_agent_node("build", f"Build.\n\n{OUTLINE}\n\n{{{{ ref('plan') }}}}", folder="plan")
     ws.add_node("mine", "My own prompt.")
     s = Session(ws)
-    assert sorted(s.tag_files()) == [("plan.prompt", "plan.pmcode.prompt"),
+    assert sorted(s.tag_files()) == [("plan.prompt", "plan.chat.prompt"),
                                      ("plan/build.prompt", "plan/build.coding.prompt")]
     assert (ws.root / "map" / "mine.prompt").is_file()
     assert s.tag_files() == []
     assert {n["name"] for n in ws.nodes()} == {"plan", "build", "mine"}
+
+
+def test_tag_files_moves_pmcode_files_to_chat(ws):
+    ws.add_node("plan", f"Plan.\n\n{OUTLINE}\n\n{PREVIOUS_BLOCK}", {"warm_start": True}, tag="pmcode")
+    assert Session(ws).tag_files() == [("plan.pmcode.prompt", "plan.chat.prompt")]
+    assert [n["name"] for n in ws.nodes()] == ["plan"]

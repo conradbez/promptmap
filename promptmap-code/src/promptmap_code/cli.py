@@ -3,7 +3,7 @@
 
 ::
 
-    pm-code "build a todo CLI"   # writes map/plan.pmcode.prompt, then builds
+    pm-code "build a todo CLI"   # writes map/plan.chat.prompt, then builds
     pm-code                      # builds the pipeline as the files now say
 
 Every pm-code node is a file: edit a ``.prompt`` to refine it and run again.
@@ -164,7 +164,7 @@ def build(session, rounds: int) -> None:
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("instruction", required=False)
 @click.option("--name", "-n", default="plan", show_default=True,
-              help="The prompt INSTRUCTION is written to (map/<name>.pmcode.prompt).")
+              help="The prompt INSTRUCTION is written to (map/<name>.chat.prompt).")
 @click.option("--model", "-m", default=None, metavar="PROVIDER/MODEL",
               help="LiteLLM model for the nodes, written to settings.yml when the project has none. "
                    "Default: settings.yml's, then $PM_CODE_MODEL.")
@@ -178,7 +178,7 @@ def build(session, rounds: int) -> None:
 def main(instruction, name, model, rounds, root, map_dir, code_dir):
     """Turn an instruction into a pipeline of prompts and coding agents, and build it.
 
-    INSTRUCTION becomes map/<name>.pmcode.prompt.  Without it, pm-code runs the
+    INSTRUCTION becomes map/<name>.chat.prompt.  Without it, pm-code runs the
     existing pipeline: edit the .prompt files to change it.
     """
     from promptmap.workspace import Workspace, WorkspaceError

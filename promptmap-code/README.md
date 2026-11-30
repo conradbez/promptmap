@@ -7,7 +7,7 @@ open. pm-code runs them, applies what their outputs ask for, and repeats until n
 
 ```bash
 pip install "promptmap[code]"                          # or: pip install promptmap-code
-pm-code "a tiny python todo CLI" -m anthropic/claude-sonnet-5-5   # writes map/plan.pmcode.prompt, builds
+pm-code "a tiny python todo CLI" -m anthropic/claude-sonnet-5-5   # writes map/plan.chat.prompt, builds
 pm-code                                                # edit files in map/, then build again
 ```
 
@@ -15,7 +15,7 @@ There is no chat and no editing commands: every change is an edit to a file.
 
 ## How it works
 
-1. `pm-code "<instruction>"` writes `map/plan.pmcode.prompt` (`--name` picks another name).
+1. `pm-code "<instruction>"` writes `map/plan.chat.prompt` (`--name` picks another name).
 2. pm-code runs the pipeline. A prompt's output can end with **pm tool** headings:
 
    ```markdown
@@ -39,7 +39,7 @@ The file name says what a node does:
 
 | File | Node | What it is |
 | --- | --- | --- |
-| `plan.pmcode.prompt` | `plan` | a prompt whose output calls pm tools: creates more `.pmcode.prompt` and `.coding.prompt` files |
+| `plan.chat.prompt` | `plan` | a prompt whose output calls pm tools: creates more `.chat.prompt` and `.coding.prompt` files |
 | `build_cli.coding.prompt` | `build_cli` | a coding agent: the workers at the bottom that write code |
 
 The tag is not part of the node name (promptmap reads `<name>.<tag>.prompt` as node

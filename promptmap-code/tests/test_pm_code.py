@@ -132,41 +132,42 @@ def test_existing_nodes_keep_the_users_edits(ws):
     done = {c.name: st for c, st in s.apply("app")[0]}
     assert done["build_cli"] == "updated" and done["storage"] == "exists"
     src = ws.source("build_cli")
-    assert "My own line." in src and "Create todo.py" in src
-    assert src.index("Create todo.py") < src.index("[user:app] Create app.py") < src.index(OUTLINE)
-    assert [st for _, st in s.apply("app")[0]] == ["exists"] * 3  # asked once
+    assert "My own line." in src and "Create app.py" in src and "Create todo.py" not in src
+    assert src.index("[app]\nCreate app.py") < src.index("[/app]") < src.index(OUTLINE)
+    assert [st for _, st in s.apply("app")[0]] == ["exists"] * 3  # replaced once
 
 
-def test_a_changed_task_adds_a_chat_turn_after_the_last_answer(ws):
-    llm = FakeLLM("### prompt: storage\nPick storage.", "Use {{ sqlite }}.",
+def test_a_changed_task_replaces_the_parents_section(ws):
+    llm = FakeLLM("### prompt: storage\nPick {{ storage }}.", "Use sqlite.",
                   "### prompt: storage\nPick storage for 1M rows.", "Use postgres.")
     s = Session(ws, llm_call=llm)
     s.create_prompt("app", "Build.")
-    assert ws.source("app").split("}}\n", 1)[1].startswith("[user] Build.")
+    assert ws.source("app").split("}}\n", 1)[1].startswith("Build.\n\n" + OUTLINE)
     s.build(rounds=5)
-    assert ws.source("storage").split("}}\n", 1)[1].startswith("[user:app] Pick storage.")
+    assert ws.source("storage").split("}}\n", 1)[1].startswith(
+        "[app]\n{% raw %}Pick {{ storage }}.{% endraw %}\n[/app]\n\n" + OUTLINE)
     ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build big."))
     rounds = []
     s.build(rounds=5, report=lambda i, applied, results: rounds.append([st for _, _, st in applied]))
     assert rounds == [["updated"], ["exists"]]
-    chat = ws.source("storage").split(OUTLINE)[0]
-    assert chat.split("\n\n")[1:3] == ["[agent] {% raw %}Use {{ sqlite }}.{% endraw %}",
-                                       "[user:app] Pick storage for 1M rows."]
-    assert "[user:app] Pick storage for 1M rows." in llm.prompts[-1]
+    chat = ws.source("storage").split("}}\n", 1)[1].split(OUTLINE)[0]
+    assert chat.strip() == "[app]\nPick storage for 1M rows.\n[/app]"
+    # The child reran on the new task, seeing its previous input and output.
+    assert "Pick storage for 1M rows." in llm.prompts[-1] and "Use sqlite." in llm.prompts[-1]
     assert ws.output("storage") == "Use postgres." and len(llm.prompts) == 4  # no stale re-run
 
 
-def test_chat_helpers():
-    from promptmap_code.session import add_turn, asked_already, parse_chat
-    legacy = "Do x.\nMore.\n\n" + OUTLINE + "\n\nrest"
-    body = add_turn(legacy, "user:p", "Do y.", "did x")
-    assert body.startswith("[user] Do x.\nMore.\n\n[agent] did x\n\n[user:p] Do y.\n\n" + OUTLINE)
-    assert asked_already(body, "user:p", "Do  y.") and not asked_already(body, "user:p", "Do z.")
-    assert asked_already(legacy, "user:p", "Do x.")
-    again = add_turn(body, "user", "Do z.", "did y")
-    assert [w for w, _ in parse_chat(again.split(OUTLINE)[0])] == ["user", "agent", "user:p", "agent", "user"]
-    # A trailing answer is replaced, not stacked.
-    assert add_turn("[user] a\n\n[agent] old", "user", "b", "new") == "[user] a\n\n[agent] new\n\n[user] b\n"
+def test_sections():
+    from promptmap_code.session import section_text, set_section
+    body = "[p]\nDo x.\n[/p]\n\nMine.\n\n" + OUTLINE + "\n\nrest"
+    new = set_section(body, "p", "Do y.")
+    assert new == "[p]\nDo y.\n[/p]\n\nMine.\n\n" + OUTLINE + "\n\nrest"
+    assert section_text(new, "p") == "Do y." and section_text(new, "q") is None
+    # Missing section: added on top, the person's text kept below it.
+    assert set_section("Mine.\n\n" + OUTLINE, "p", "Do x.") == "[p]\nDo x.\n[/p]\n\nMine.\n\n" + OUTLINE + "\n"
+    # pm-code 0.3.0 chat turns from the parent and the agent are dropped.
+    legacy = "[user:p] Do x.\n\n[agent] did x\n\n[user] Mine.\n\n[user:p] Do y.\n\n" + OUTLINE
+    assert set_section(legacy, "p", "Do z.") == "[p]\nDo z.\n[/p]\n\nMine.\n\n" + OUTLINE + "\n"
 
 
 def test_connect_keeps_the_previous_block_last(ws):
@@ -382,3 +383,13 @@ def test_tag_files_moves_pmcode_files_to_chat(ws):
     ws.add_node("plan", f"Plan.\n\n{OUTLINE}\n\n{PREVIOUS_BLOCK}", {"warm_start": True}, tag="pmcode")
     assert Session(ws).tag_files() == [("plan.pmcode.prompt", "plan.chat.prompt")]
     assert [n["name"] for n in ws.nodes()] == ["plan"]
+
+
+def test_pm_code_md_from_0_3_0_loses_the_chat_wording(tmp_path):
+    from promptmap_code.session import _NEW_INPUT_BULLET, _OLD_INPUT_BULLET, ensure_instructions
+    old = DEFAULT_INSTRUCTIONS.replace(_NEW_INPUT_BULLET, _OLD_INPUT_BULLET)
+    (tmp_path / "PM_CODE.md").write_text(old + "\nMy rule.\n", encoding="utf-8")
+    ensure_instructions(tmp_path)
+    text = (tmp_path / "PM_CODE.md").read_text(encoding="utf-8")
+    assert _NEW_INPUT_BULLET in text and "[agent]" not in text and "My rule." in text
+    assert "chat" not in DEFAULT_INSTRUCTIONS.lower() and "turn" not in DEFAULT_INSTRUCTIONS.lower()

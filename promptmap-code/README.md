@@ -29,7 +29,11 @@ There is no chat and no editing commands: every change is an edit to a file.
    ```
 
 3. pm-code creates those nodes in the prompt's folder (`map/plan/build_cli.coding.prompt`, ...),
-   each `ref()`ing the prompt, and runs again. It stops when no output changes the
+   each `ref()`ing the prompt, with the task in a `[plan] ... [/plan]` section, and runs again.
+   When `plan` later writes a different task for a node that exists, only its `[plan]`
+   section is replaced; your edits outside it stay. The node reruns because its input
+   changed: a prompt sees its previous input and output, a coding agent warm-starts from
+   its last change set. It stops when no output changes the
    pipeline, or after `--rounds` (default 5).
 4. To refine, edit any `.prompt` file and run `pm-code` again.
 

@@ -27,25 +27,27 @@ A normal promptmap prompt (no ``model_type``) with ``warm_start=true``::
   :func:`cache_check` reuses the last answer when nothing above the previous
   block changed, so reading ``previous`` does not make every run a cache miss.
 
-A node's text is a chat
------------------------
-The text above the map line is a conversation, newest turn at the bottom::
+A node's instructions are sections
+---------------------------------
+Text a prompt passes down sits in a section named after it, at the top of the
+child's file::
 
-    [user:plan] Create todo.py with add, list and done commands.
+    [plan]
+    Create todo.py with add, list and done commands.
+    [/plan]
 
-    [agent] Done: todo.py with three commands.
+    My own line: keep it under 200 lines.
 
-    [user:plan] Also add a delete command.
-
-``[user]`` turns are the person's, ``[user:<prompt>]`` turns come from the
-prompt that created the node, ``[agent]`` turns are the node's own answers.
+Everything outside a section is the person's.
 
 pm tools
 --------
 The headings in a prompt's output call pm tools (:data:`OUTPUT_TOOLS`).  A node
-that already exists is never rewritten: when its creator's task for it changes,
-the node's last answer is filled in as an ``[agent]`` turn and the new task is
-added below it as a ``[user:<prompt>]`` turn, so edits to its file are kept::
+that already exists is never rewritten as a whole: when its creator's task for
+it changes, only the creator's ``[<prompt>]`` section is replaced, so edits
+outside it are kept.  The node then reruns through the cache like any changed
+input (a prompt sees its previous input and output; a coding agent warm-starts
+from its last change set)::
 
     ### coding_agent: build_cli
     Create todo.py with add, list and done commands.
@@ -125,9 +127,8 @@ You are one prompt in pm-code, a tool that builds software as a promptmap pipeli
 prompts and coding agents. This file is attached to every prompt; the user can edit it.
 
 ## Your input
-- A **chat**, newest turn at the bottom: `[user]` turns are the person's, `[user:<node>]`
-  turns come from the prompt that created you, `[agent]` turns are your earlier answers.
-  Answer the last user turn; keep earlier decisions unless a later turn changes them.
+- Your task. A `[<node>] ... [/<node>]` section is the task from the prompt that created
+  you; text outside sections is the person's and wins where the two conflict.
 - Then a map of where you sit in the pipeline and
   the outputs of the nodes you read.
 - Once you have run, your **last input and output**. The user edits the intent to refine it:
@@ -166,6 +167,15 @@ prompts and coding agents. This file is attached to every prompt; the user can e
   time: give them separate folders.
 - A coding agent continues at most one other, so chain dependent steps (a -> b -> c).
 - You cannot connect into yourself.
+"""
+
+#: pm-code 0.3.0's "Your input" bullet (chat turns), swapped for the sections one in PM_CODE.md.
+_OLD_INPUT_BULLET = """- A **chat**, newest turn at the bottom: `[user]` turns are the person's, `[user:<node>]`
+  turns come from the prompt that created you, `[agent]` turns are your earlier answers.
+  Answer the last user turn; keep earlier decisions unless a later turn changes them.
+"""
+_NEW_INPUT_BULLET = """- Your task. A `[<node>] ... [/<node>]` section is the task from the prompt that created
+  you; text outside sections is the person's and wins where the two conflict.
 """
 
 #: The PM_CODE.md pm-code 0.2.x wrote for chats; replaced by DEFAULT_INSTRUCTIONS if unedited.
@@ -223,7 +233,7 @@ def ensure_instructions(root) -> bool:
         if current.startswith(_OLD_INSTRUCTIONS_START):
             path.write_text(with_skill(DEFAULT_INSTRUCTIONS), encoding="utf-8")
             return True
-        updated = with_skill(current)
+        updated = with_skill(current.replace(_OLD_INPUT_BULLET, _NEW_INPUT_BULLET))
         if updated != current:
             path.write_text(updated, encoding="utf-8")
         return False
@@ -329,39 +339,71 @@ def parse_plan(output: str) -> Plan:
     return Plan(calls, dropped)
 
 
-# -- a node's text as a chat --------------------------------------------------------------------
+# -- a node's instructions as sections ---------------------------------------------------------
 
-#: A turn starts a line: ``[user]``, ``[user:<node>]`` or ``[agent]``.
-_TURN = re.compile(r"^\[(user(?::[A-Za-z0-9_-]+)?|agent)\][ \t]?", re.MULTILINE)
 _JINJA = re.compile(r"\{[{%#]")
+#: Chat turns pm-code 0.3.0 wrote (``[user:<node>]``, ``[agent]``); dropped when a section replaces them.
+_LEGACY_TURN = re.compile(r"^\[(user(?::[A-Za-z0-9_-]+)?|agent)\][ \t]?", re.MULTILINE)
 
 
-def turn(who: str, text: str) -> str:
-    """One chat turn; text with Jinja syntax in it is kept literal with ``{% raw %}``."""
+def _literal(text: str) -> str:
+    """*text*, kept literal with ``{% raw %}`` when it holds Jinja syntax."""
     text = text.strip()
-    if _JINJA.search(text):
-        text = "{% raw %}" + text + "{% endraw %}"
-    return f"[{who}] {text}"
+    return "{% raw %}" + text + "{% endraw %}" if _JINJA.search(text) else text
 
 
-def parse_chat(chat: str) -> list[tuple[str, str]]:
-    """``[(who, text)]`` from a chat; text before the first turn counts as ``user``."""
-    marks = list(_TURN.finditer(chat))
-    turns = []
-    head = chat[: marks[0].start() if marks else len(chat)].strip()
-    if head:
-        turns.append(("user", head))
+def section(owner: str, text: str) -> str:
+    """``[owner]`` / text / ``[/owner]``: the instructions *owner* passes down."""
+    return f"[{owner}]\n{_literal(text)}\n[/{owner}]"
+
+
+def _section_re(owner: str) -> re.Pattern:
+    o = re.escape(owner)
+    return re.compile(rf"^\[{o}\][ \t]*\n(.*?)^\[/{o}\][ \t]*$", re.MULTILINE | re.DOTALL)
+
+
+def section_text(body: str, owner: str) -> str | None:
+    """The text of *owner*'s section in *body*, or None when it has none."""
+    m = _section_re(owner).search(body)
+    if not m:
+        return None
+    text = m.group(1).strip()
+    if text.startswith("{% raw %}") and text.endswith("{% endraw %}"):
+        text = text[len("{% raw %}"):-len("{% endraw %}")].strip()
+    return text
+
+
+def set_section(body: str, owner: str, text: str) -> str:
+    """*body* with *owner*'s section replaced by *text*, or added at the top.
+
+    Only the section changes.  A file from pm-code 0.3.0 has chat turns instead:
+    *owner*'s ``[user:owner]`` turns and the ``[agent]`` turns are dropped, the
+    person's text is kept below the new section.
+    """
+    new = section(owner, text)
+    m = _section_re(owner).search(body)
+    if m:
+        return body[:m.start()] + new + body[m.end():]
+    chat, rest = split_chat(body)
+    chat = _drop_legacy_turns(chat, owner)
+    top = f"{new}\n\n{chat}" if chat else new
+    return f"{top}\n\n{rest}".rstrip() + "\n" if rest else top + "\n"
+
+
+def _drop_legacy_turns(chat: str, owner: str) -> str:
+    marks = list(_LEGACY_TURN.finditer(chat))
+    if not marks:
+        return chat
+    kept = [chat[:marks[0].start()].strip()]
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(chat)
-        text = chat[m.end():end].strip()
-        if text.startswith("{% raw %}") and text.endswith("{% endraw %}"):
-            text = text[len("{% raw %}"):-len("{% endraw %}")].strip()
-        turns.append((m.group(1), text))
-    return turns
+        if m.group(1) not in ("agent", f"user:{owner}"):
+            kept.append(chat[m.end():end].strip())
+    return "\n\n".join(t for t in kept if t)
 
 
 def split_chat(body: str) -> tuple[str, str]:
-    """(the chat at the top of a node's text, the rest from the map line on)."""
+    """(the text at the top of a node's file, the rest from the map line on)."""
     for mark in (OUTLINE, PREVIOUS_BLOCK):
         if mark in body:
             chat, _, rest = body.partition(mark)
@@ -369,38 +411,11 @@ def split_chat(body: str) -> tuple[str, str]:
     return body.strip(), ""
 
 
-def add_turn(body: str, who: str, text: str, answer: str | None = None) -> str:
-    """*body* with a ``[who]`` turn added at the bottom of its chat.
-
-    *answer* (the node's last output) goes in above it as the ``[agent]`` turn:
-    it replaces a trailing ``[agent]`` turn, or answers the trailing user turn.
-    A chat written before turns existed becomes the first ``[user]`` turn.
-    """
-    chat, rest = split_chat(body)
-    turns = parse_chat(chat)
-    if answer and answer.strip():
-        if turns and turns[-1][0] == "agent":
-            turns.pop()
-        turns.append(("agent", answer))
-    turns.append((who, text))
-    chat = "\n\n".join(turn(w, t) for w, t in turns)
-    return f"{chat}\n\n{rest}".rstrip() + "\n" if rest else chat + "\n"
-
-
-def asked_already(body: str, who: str, text: str) -> bool:
-    """True when *who*'s latest turn (any text, for a chat without turns) already holds *text*."""
-    turns = parse_chat(split_chat(body)[0])
-    said = [t for w, t in turns if w == who]
-    if said:
-        return " ".join(text.split()) in " ".join(said[-1].split())
-    return " ".join(text.split()) in " ".join(" ".join(t for _, t in turns).split())
-
-
 # -- node bodies ------------------------------------------------------------------------------
 
 def prompt_body(intent: str, parent: str | None = None) -> str:
-    """A pm-code prompt's text: the chat, the map, the parent's output, then the previous block."""
-    parts = [turn(f"user:{parent}" if parent else "user", intent), OUTLINE]
+    """A pm-code prompt's text: the task, the map, the parent's output, then the previous block."""
+    parts = [section(parent, intent) if parent else _literal(intent), OUTLINE]
     if parent:
         parts.append(_ref_block(parent))
     parts.append(PREVIOUS_BLOCK)
@@ -408,7 +423,7 @@ def prompt_body(intent: str, parent: str | None = None) -> str:
 
 
 def coding_agent_body(task: str, parent: str) -> str:
-    return "\n\n".join([turn(f"user:{parent}", task), OUTLINE, _ref_block(parent)])
+    return "\n\n".join([section(parent, task), OUTLINE, _ref_block(parent)])
 
 
 def _ref_block(parent: str) -> str:
@@ -524,7 +539,8 @@ class Session:
 
         Nodes are created first, so connect can name them.  Returns
         ``[(call, "created" | "updated" | "exists" | "unchanged" | "connected" | "continues code" | "skipped: why")]``.
-        A node that exists is never rewritten: a changed task is added to its chat ("updated").
+        A node that exists keeps the person's edits: a changed task replaces only this
+        prompt's ``[prompt]`` section ("updated").
         """
         plan = parse_plan(self.ws.output(prompt) or "")
         order = {"coding_agent": 0, "prompt": 0, "connect": 1}
@@ -564,15 +580,14 @@ class Session:
         kind = "coding_agent" if is_agent else "prompt"
         mine = {n["name"]: n for n in self.children(prompt)}
         if call.name in mine:
-            # Never rewritten: the file is the user's to edit.  A changed task joins its chat.
+            # The file is the person's to edit: a changed task replaces only this prompt's section.
             existing_kind = "coding_agent" if mine[call.name]["model_type"] == "coding_agent" else "prompt"
             if existing_kind != kind:
                 raise WorkspaceError(f"it exists as a {existing_kind}")
             body = split_config(self.ws.source(call.name))[1]
-            who = f"user:{prompt}"
-            if asked_already(body, who, call.text):
+            if " ".join((section_text(body, prompt) or "").split()) == " ".join(call.text.split()):
                 return "exists"
-            self.ws.set_body(call.name, add_turn(body, who, call.text, self._answer(call.name, is_agent)))
+            self.ws.set_body(call.name, set_section(body, prompt, call.text))
             return "updated"
         existing = {n["name"]: n for n in self.ws.nodes()}
         if call.name in existing:
@@ -640,18 +655,6 @@ class Session:
         prompts = {n["name"] for n in self.prompts()}
         order = TopologicalSorter({n["name"]: n["depends_on"] for n in self.ws.nodes()}).static_order()
         return [name for name in order if name in prompts]
-
-    def _answer(self, name: str, is_agent: bool) -> str | None:
-        """The node's last answer: its output, or a coding agent's ``output`` text."""
-        out = self.ws.output(name)
-        if out and is_agent:
-            import json
-
-            try:
-                out = json.loads(out).get("output") or None
-            except (ValueError, AttributeError):
-                pass
-        return out
 
     def _node(self, name: str) -> dict:
         for n in self.ws.nodes():

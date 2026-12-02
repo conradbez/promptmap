@@ -110,7 +110,9 @@ def test_output_creates_children_that_ref_the_prompt(ws):
     s.create_prompt("app", "Build a todo app.")
     s.run(["app"])
     done, _ = s.apply("app")
-    assert [st for _, st in done] == ["created"] * 3
+    assert [(c.label, st) for c, st in done] == [
+        ("coding_agent build_cli", "created"), ("coding_agent write_tests", "created"),
+        ("prompt storage", "created"), ("connect build_cli -> write_tests", "chained")]  # both write src
     names = {n["name"]: n for n in ws.nodes()}
     assert names["build_cli"]["path"] == "app/build_cli.coding.prompt"
     assert names["storage"]["path"] == "app/storage.chat.prompt"
@@ -496,3 +498,76 @@ def test_affected_lists_the_node_and_everything_downstream(ws):
     s.apply("app")
     assert s.affected("app")[0] == "app" and set(s.affected("app")) == {"app", "storage", "build"}
     assert s.affected("build") == ["build"]
+
+
+# -- agent folders ---------------------------------------------------------------------
+
+def test_a_coding_agent_heading_can_name_its_folder():
+    plan = parse_plan("### coding_agent: api (api)\nx\n### coding_agent: ui (`./src/ui/`)\ny\n"
+                      "### coding_agent: bad (../out)\nz\n### prompt: p (api)\nw\n### coding_agent: all\nv")
+    assert [(c.name, c.folder) for c in plan.calls] == [("api", "api"), ("ui", "src/ui"), ("all", "")]
+    assert len(plan.dropped) == 2
+
+
+def test_agents_in_different_folders_run_apart_and_one_folder_runs_in_heading_order(ws):
+    reply = ("### coding_agent: core (core-app)\nCore.\n\n### coding_agent: api (api)\nApi.\n\n"
+             "### coding_agent: tests (core-app)\nTests.\n\n### coding_agent: docs (src/docs)\nDocs.\n")
+    s = Session(ws, llm_call=FakeLLM(reply))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    done = [(c.label, st) for c, st in s.apply("app")[0]]
+    get = ws.construct().get_config
+    assert get("core").get("project") == "src/core-app" and get("docs").get("project") == "src/docs"
+    assert get("tests").get("inherit_coding_folder") == "core"
+    assert not get("api").get("inherit_coding_folder") and not get("core").get("inherit_coding_folder")
+    assert done.count(("connect core -> tests", "chained")) == 1
+    assert [st for _, st in s.apply("app")[0]] == ["exists"] * 4  # stable
+
+
+def test_a_reordered_folder_rechains_without_a_cycle(ws):
+    first = "### coding_agent: a (x)\nA.\n\n### coding_agent: b (x)\nB.\n"
+    second = "### coding_agent: b (x)\nB.\n\n### coding_agent: a (x)\nA.\n"
+    s = Session(ws, llm_call=FakeLLM(first, second))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build v2."))
+    s.run(["app"])
+    done = [(c.label, st) for c, st in s.apply("app")[0]]
+    get = ws.construct().get_config
+    assert get("a").get("inherit_coding_folder") == "b" and not get("b").get("inherit_coding_folder")
+    assert ("connect b -> a", "chained") in done and ("connect a -> b", "unchained") in done
+
+
+def test_an_explicit_connect_wins_over_heading_order(ws):
+    reply = ("### coding_agent: a\nA.\n\n### coding_agent: b (other)\nB.\n\n### coding_agent: c\nC.\n\n"
+             "### connect: b -> c\n")
+    s = Session(ws, llm_call=FakeLLM(reply))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    assert ws.construct().get_config("c").get("inherit_coding_folder") == "b"
+
+
+def test_moving_an_agent_to_another_folder_updates_it(ws):
+    s = Session(ws, llm_call=FakeLLM("### coding_agent: a\nA.", "### coding_agent: a (api)\nA."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    assert ws.construct().get_config("a").get("project") == "src"
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build v2."))
+    s.run(["app"])
+    assert [st for _, st in s.apply("app")[0]] == ["updated"]
+    assert ws.construct().get_config("a").get("project") == "src/api"
+
+
+def test_pm_code_md_from_0_3_3_learns_agent_folders(tmp_path):
+    from promptmap_code.session import ensure_instructions
+    old = DEFAULT_INSTRUCTIONS.replace("### coding_agent: <name> (<folder>)\n<one self-contained coding task: "
+                                       "what to build or change, file paths from its folder>\n",
+                                       "### coding_agent: <name>\n<one self-contained coding task: what to build "
+                                       "or change, file paths from the code folder>\n")
+    assert old != DEFAULT_INSTRUCTIONS
+    (tmp_path / "PM_CODE.md").write_text(old, encoding="utf-8")
+    ensure_instructions(tmp_path)
+    assert "### coding_agent: <name> (<folder>)" in (tmp_path / "PM_CODE.md").read_text(encoding="utf-8")

@@ -47,7 +47,7 @@ only the part of the tree it touches.
 2. pm-code runs the pipeline. A prompt's output can end with **pm tool** headings:
 
    ```markdown
-   ### coding_agent: build_cli
+   ### coding_agent: build_cli (cli)
    Create todo.py with add, list and done commands.
 
    ### prompt: storage
@@ -68,8 +68,13 @@ only the part of the tree it touches.
    round pm-code copies it into the prompt above as a `[child:<agent>] ... [/child:<agent>]`
    section, and each prompt passes on the sections it holds, so the top prompt sees every
    agent's notes. The prompt reruns and revises its plan against them.
-5. It stops when a round changes no node and no as-built note, or after `--rounds` (default 5).
-6. To refine, edit any `.prompt` file and run `pm-code` again.
+5. `(cli)` after a coding agent's name is its folder in the code folder (`src/cli`);
+   without one it writes the whole code folder. Agents in different folders run at the
+   same time. Agents of one output that share a folder are chained in heading order
+   (`inherit_coding_folder`): they run one after another, in a known order, each continuing
+   the last one's code. An explicit `connect` between coding agents wins.
+6. It stops when a round changes no node and no as-built note, or after `--rounds` (default 5).
+7. To refine, edit any `.prompt` file and run `pm-code` again.
 
 ## File names
 

@@ -70,6 +70,15 @@ above as ``[child:<agent>] ... [/child:<agent>]`` sections, so the plan is
 revised against what exists.  A prompt passes on the notes it holds, so the
 top prompt sees every agent's.
 
+Agent folders
+-------------
+``### coding_agent: api (api)`` gives the agent its own folder in the code
+folder (``project="src/api"``); without one it writes the whole code folder.
+Agents in different folders run at the same time.  Agents of one output that
+share a folder are chained in heading order (``inherit_coding_folder``), so
+they always run one after another, in a known order, each continuing the last
+one's code.
+
 Files are tagged by what they do: ``<name>.chat.prompt`` for prompts whose
 output calls pm tools, ``<name>.coding.prompt`` for coding agents (the workers
 at the bottom).  The tag is not part of the node name: ``ref('plan')`` reads
@@ -165,8 +174,8 @@ prompts and coding agents. This file is attached to every prompt; the user can e
 
 ## pm tools
 
-### coding_agent: <name>
-<one self-contained coding task: what to build or change, file paths from the code folder>
+### coding_agent: <name> (<folder>)
+<one self-contained coding task: what to build or change, file paths from its folder>
 
 ### prompt: <name>
 <a part that needs its own thinking: what that prompt should work out>
@@ -177,10 +186,15 @@ prompts and coding agents. This file is attached to every prompt; the user can e
   connect only when needed. Names use letters, digits, '_' and '-'.
 - Every node you create receives your whole answer, so do not repeat shared context in
   each task.
-- A coding agent works on a scratch copy and its files are written into the code folder
-  when it finishes. One connected to another coding agent continues that agent's code; one
-  connected to none starts from an empty folder. Unconnected coding agents run at the same
-  time: give them separate folders.
+- `(<folder>)` is optional: the folder, inside the code folder, the agent writes into, e.g.
+  `(core-app)`, `(api)`, `(docs)`. Without one it writes the whole code folder.
+- Split an app into folders when its parts can be built apart: agents in different folders
+  run at the same time. Agents in the same folder run one after another, in the order of
+  their headings, each continuing the last one's code. Keep that order when you revise.
+- Give each prompt you create its own folder in its task, so its agents do not share one
+  with another prompt's.
+- A coding agent works on a scratch copy and its files are written into its folder when it
+  finishes. One connected to another coding agent continues that agent's code.
 - A coding agent continues at most one other, so chain dependent steps (a -> b -> c).
 - You cannot connect into yourself.
 - Leaving out a node you created before drops it, with everything it created.
@@ -194,6 +208,30 @@ _OLD_INPUT_BULLET = """- A **chat**, newest turn at the bottom: `[user]` turns a
 _NEW_INPUT_BULLET = """- Your task. A `[<node>] ... [/<node>]` section is the task from the prompt that created
   you; text outside sections is the person's and wins where the two conflict.
 """
+
+#: pm-code 0.3.3's pm tools text, before agent folders: (old, new) pairs swapped in PM_CODE.md.
+_OLD_TOOL_TEXT = [
+    ("""### coding_agent: <name>
+<one self-contained coding task: what to build or change, file paths from the code folder>
+""", """### coding_agent: <name> (<folder>)
+<one self-contained coding task: what to build or change, file paths from its folder>
+"""),
+    ("""- A coding agent works on a scratch copy and its files are written into the code folder
+  when it finishes. One connected to another coding agent continues that agent's code; one
+  connected to none starts from an empty folder. Unconnected coding agents run at the same
+  time: give them separate folders.
+""", """- `(<folder>)` is optional: the folder, inside the code folder, the agent writes into, e.g.
+  `(core-app)`, `(api)`, `(docs)`. Without one it writes the whole code folder.
+- Split an app into folders when its parts can be built apart: agents in different folders
+  run at the same time. Agents in the same folder run one after another, in the order of
+  their headings, each continuing the last one's code. Keep that order when you revise.
+- Give each prompt you create its own folder in its task, so its agents do not share one
+  with another prompt's.
+- A coding agent works on a scratch copy and its files are written into its folder when it
+  finishes. One connected to another coding agent continues that agent's code.
+"""),
+]
+_DROP_RULE = "- Leaving out a node you created before drops it, with everything it created.\n"
 
 #: pm-code 0.3.2's input bullets, before as-built notes.
 _AS_BUILT_BULLET = """- `[child:<agent>] ... [/child:<agent>]` sections: as-built notes from the coding agents
@@ -265,7 +303,13 @@ def ensure_instructions(root) -> bool:
         updated = current.replace(_OLD_INPUT_BULLET, _NEW_INPUT_BULLET)
         if _AS_BUILT_BULLET not in updated:
             updated = updated.replace(_NEW_INPUT_BULLET, _NEW_INPUT_BULLET + _AS_BUILT_BULLET)
-        updated = with_skill(updated.replace(_OLD_CANNOT_SEE, _NEW_CANNOT_SEE))
+        updated = updated.replace(_OLD_CANNOT_SEE, _NEW_CANNOT_SEE)
+        for old, new in _OLD_TOOL_TEXT:
+            updated = updated.replace(old, new)
+        connect_rule = "- You cannot connect into yourself.\n"
+        if _DROP_RULE not in updated and connect_rule in updated:
+            updated = updated.replace(connect_rule, connect_rule + _DROP_RULE, 1)
+        updated = with_skill(updated)
         if updated != current:
             path.write_text(updated, encoding="utf-8")
         return False
@@ -309,7 +353,7 @@ def cache_check(prompt: str, previous) -> bool:
 #: ``chat`` is read as ``prompt``: outputs from pm-code 0.2.x name chats.
 _HEADING = re.compile(r"^#{2,4}[ \t]*(coding_agent|prompt|chat|connect)[ \t]*:[ \t]*(.+?)[ \t]*$",
                       re.IGNORECASE | re.MULTILINE)
-_NAME = re.compile(r"^`?([A-Za-z0-9_-]+)`?$")
+_NAME = re.compile(r"^`?([A-Za-z0-9_-]+)`?(?:\s*\(\s*`?([^()`]*?)`?\s*\))?$")
 _ARROW = re.compile(r"^`?([A-Za-z0-9_-]+)`?\s*->\s*`?([A-Za-z0-9_-]+)`?$")
 
 
@@ -321,10 +365,19 @@ class Call:
     name: str  # the node created / connected from
     text: str = ""  # coding_agent task or prompt request
     target: str = ""  # connect: the downstream node
+    folder: str = ""  # coding_agent: the folder in the code folder it writes into ("" = all of it)
 
     @property
     def label(self) -> str:
         return f"{self.tool} {self.name}" + (f" -> {self.target}" if self.target else "")
+
+
+def _clean_folder(folder: str) -> str:
+    """*folder* as a plain relative path ("" for none); "" too when it leaves the project."""
+    parts = [p for p in PurePosixPath(folder.strip().replace("\\", "/")).parts if p not in (".", "")]
+    if not parts or folder.strip().startswith("/") or ".." in parts:
+        return ""
+    return "/".join(parts)
 
 
 @dataclass
@@ -358,10 +411,12 @@ def parse_plan(output: str) -> Plan:
                 dropped.append(f"{tool} {name.group(1)}: more than {limits[tool]}")
             elif not text:
                 dropped.append(f"{tool} {name.group(1)}: no text under the heading")
+            elif name.group(2) is not None and (tool != "coding_agent" or not _clean_folder(name.group(2))):
+                dropped.append(f"{tool} {arg}: a folder must be a relative path, on a coding_agent")
             else:
                 created.add(name.group(1))
                 counts[tool] += 1
-                calls.append(Call(tool, name.group(1), text))
+                calls.append(Call(tool, name.group(1), text, folder=_clean_folder(name.group(2) or "")))
         else:
             pair = _ARROW.match(arg)
             if pair:
@@ -622,6 +677,7 @@ class Session:
                 done.append((call, self._apply_one(prompt, call)))
             except WorkspaceError as exc:
                 done.append((call, f"skipped: {exc}"))
+        done += self._chain_shared_folders(plan)
         listed = {c.name for c in plan.calls if c.tool != "connect"}
         if listed:  # an empty or failed answer drops nothing
             for node in self.children(prompt):
@@ -634,6 +690,55 @@ class Session:
                 self.drop(node["name"])
                 done.append((Call(kind, node["name"]), "dropped"))
         return done, plan
+
+    def project_folder(self, folder: str) -> str:
+        """An agent's ``project=`` for *folder* (in the code folder; one that starts with it is kept)."""
+        code = self.ws._project_path()
+        if not folder:
+            return code
+        if code == "." or folder == code or folder.startswith(code + "/"):
+            return folder
+        return f"{code}/{folder}"
+
+    def _chain_shared_folders(self, plan: Plan) -> list[tuple[Call, str]]:
+        """Coding agents in one folder continue each other, in heading order: a -> b -> c.
+
+        An agent the output connects to another coding agent keeps that connection.
+        Returns ``[(connect call, "chained" | "unchained")]`` for what changed.
+        """
+        c = self.ws.construct()
+
+        def is_agent(name: str) -> bool:
+            return name in c.models and c.get_config(name).get("model_type") == "coding_agent"
+
+        agents = [call.name for call in plan.calls if call.tool == "coding_agent" and is_agent(call.name)]
+        explicit = {call.target for call in plan.calls
+                    if call.tool == "connect" and is_agent(call.name) and is_agent(call.target)}
+        groups: dict[str, list[str]] = {}
+        for name in agents:
+            groups.setdefault(c.get_config(name).get("project") or "", []).append(name)
+        want = {}
+        for names in groups.values():
+            for i, name in enumerate(names):
+                if name not in explicit:
+                    want[name] = names[i - 1] if i else None
+        # Unset first, so a reordered chain never makes a cycle on the way.
+        done = []
+        for name, up in want.items():
+            have = c.get_config(name).get("inherit_coding_folder")
+            if have and have != up and (up is not None or have in agents):
+                self.ws.set_config(name, inherit_coding_folder=None)
+                if up is None:
+                    done.append((Call("connect", have, target=name), "unchained"))
+        c = self.ws.construct()
+        for name, up in want.items():
+            if up and c.get_config(name).get("inherit_coding_folder") != up:
+                try:
+                    self.ws.connect(up, name, as_folder=True)
+                    done.append((Call("connect", up, target=name), "chained"))
+                except WorkspaceError as exc:
+                    done.append((Call("connect", up, target=name), f"skipped: {exc}"))
+        return done
 
     def drop(self, name: str) -> list[str]:
         """Move *name*'s file and its folder of children to ``.promptmap/dropped/``.
@@ -707,17 +812,25 @@ class Session:
             existing_kind = "coding_agent" if mine[call.name]["model_type"] == "coding_agent" else "prompt"
             if existing_kind != kind:
                 raise WorkspaceError(f"it exists as a {existing_kind}")
+            status = "exists"
+            if is_agent:
+                project = self.project_folder(call.folder)
+                if self.ws.construct().get_config(call.name).get("project") != project:
+                    self.ws.set_config(call.name, project=project)
+                    status = "updated"
             body = split_config(self.ws.source(call.name))[1]
-            if " ".join((section_text(body, prompt) or "").split()) == " ".join(call.text.split()):
-                return "exists"
-            self.ws.set_body(call.name, set_section(body, prompt, call.text))
-            return "updated"
+            if " ".join((section_text(body, prompt) or "").split()) != " ".join(call.text.split()):
+                self.ws.set_body(call.name, set_section(body, prompt, call.text))
+                status = "updated"
+            return status
         existing = {n["name"]: n for n in self.ws.nodes()}
         if call.name in existing:
             raise WorkspaceError(f"'{call.name}' already exists at {existing[call.name]['path']}")
         folder = self.child_folder(prompt)
         if is_agent:
             self.ws.add_coding_agent_node(call.name, body, folder=folder, tag=CODING_TAG)
+            if call.folder:
+                self.ws.set_config(call.name, project=self.project_folder(call.folder))
         else:
             ensure_instructions(self.ws.root)
             self.ws.add_node(call.name, body, dict(PROMPT_CONFIG), folder, tag=CHAT_TAG)
@@ -751,7 +864,7 @@ class Session:
             if report:
                 report(i, applied, results)
             changed = [s for _, _, s in applied if s in ("created", "updated", "connected", "continues code",
-                                                         "dropped")]
+                                                         "dropped", "chained", "unchained")]
             if not changed and not notes:
                 return i
         return rounds

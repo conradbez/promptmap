@@ -11,7 +11,34 @@ pm-code "a tiny python todo CLI" -m anthropic/claude-sonnet-5-5   # writes map/p
 pm-code                                                # edit files in map/, then build again
 ```
 
-There is no chat and no editing commands: every change is an edit to a file.
+For now there is no chat and no editing commands: every change is an edit to a file. A
+chat front end that writes those edits for you, like the outliner and mind map in
+`prompt-build-tool-dnd`, is planned.
+
+## Why pm-code
+
+pm-code is for building a whole app from scratch. One instruction to one coding agent
+is a one-shot: if the result is wrong, you rewrite the prompt and start over, and the
+agent's plan is hidden in its context. pm-code keeps the plan as a tree of files that
+you can read, steer and rerun, the same idea as [promptmap's motivation](../motivation.md):
+never erase the working, build on it.
+
+- **You state the outcome.** The top prompt holds what you want, not how to build it.
+- **Prompts break it down.** Each prompt splits its part into smaller prompts, until a
+  part is small enough for one agent to build.
+- **Coding agents write the code.** The leaves are promptmap `coding_agent` nodes, with
+  everything they already do: their own folder, chaining, warm starts.
+- **Steer from the top.** Edit the top prompt and run again. It revises its plan: adds
+  nodes, rewrites its own section (`[plan] ... [/plan]`) in nodes it already made, and
+  drops nodes the plan no longer needs. Only nodes whose task changed rerun, and they
+  revise their last answer or change set instead of starting over.
+- **Steer any level.** Write in any lower prompt, outside the parent's section. Your
+  text wins over the parent's, and only that node and the nodes below it rerun.
+- **It knows when it is done.** A build stops when a run changes no output and adds no
+  node, or after `--rounds`. Running again with no edits calls no model.
+
+The result: a large build stays a set of small, readable files, and a change costs
+only the part of the tree it touches.
 
 ## How it works
 

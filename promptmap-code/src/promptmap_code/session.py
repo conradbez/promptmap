@@ -57,6 +57,19 @@ from its last change set)::
 
     ### connect: storage -> build_cli
 
+A node the prompt's output no longer lists is dropped: its file, and everything
+in its folder, moves to ``.promptmap/dropped/`` (so the person's edits can be
+restored), and nodes that read it stop reading it.  An output with no create
+calls drops nothing, so a failed or empty answer cannot wipe the tree.
+
+As-built notes go up
+--------------------
+Every coding agent writes ``as-built.md`` (what it really built) at the root of
+its code folder.  After each round pm-code copies those notes into the prompt
+above as ``[child:<agent>] ... [/child:<agent>]`` sections, so the plan is
+revised against what exists.  A prompt passes on the notes it holds, so the
+top prompt sees every agent's.
+
 Files are tagged by what they do: ``<name>.chat.prompt`` for prompts whose
 output calls pm tools, ``<name>.coding.prompt`` for coding agents (the workers
 at the bottom).  The tag is not part of the node name: ``ref('plan')`` reads
@@ -129,6 +142,9 @@ prompts and coding agents. This file is attached to every prompt; the user can e
 ## Your input
 - Your task. A `[<node>] ... [/<node>]` section is the task from the prompt that created
   you; text outside sections is the person's and wins where the two conflict.
+- `[child:<agent>] ... [/child:<agent>]` sections: as-built notes from the coding agents
+  below you, saying what they really built. Revise your plan against them: fix tasks that
+  missed, and do not ask again for what is already built.
 - Then a map of where you sit in the pipeline and
   the outputs of the nodes you read.
 - Once you have run, your **last input and output**. The user edits the intent to refine it:
@@ -143,8 +159,8 @@ prompts and coding agents. This file is attached to every prompt; the user can e
 
 ## You cannot
 - Write, run or test code. Only coding agents change code.
-- See the project's files or coding agents' results, unless a node that holds them is
-  connected to you.
+- See the project's files. You see what coding agents built only through their as-built
+  notes.
 - Browse the web or call APIs.
 
 ## pm tools
@@ -167,6 +183,7 @@ prompts and coding agents. This file is attached to every prompt; the user can e
   time: give them separate folders.
 - A coding agent continues at most one other, so chain dependent steps (a -> b -> c).
 - You cannot connect into yourself.
+- Leaving out a node you created before drops it, with everything it created.
 """
 
 #: pm-code 0.3.0's "Your input" bullet (chat turns), swapped for the sections one in PM_CODE.md.
@@ -176,6 +193,18 @@ _OLD_INPUT_BULLET = """- A **chat**, newest turn at the bottom: `[user]` turns a
 """
 _NEW_INPUT_BULLET = """- Your task. A `[<node>] ... [/<node>]` section is the task from the prompt that created
   you; text outside sections is the person's and wins where the two conflict.
+"""
+
+#: pm-code 0.3.2's input bullets, before as-built notes.
+_AS_BUILT_BULLET = """- `[child:<agent>] ... [/child:<agent>]` sections: as-built notes from the coding agents
+  below you, saying what they really built. Revise your plan against them: fix tasks that
+  missed, and do not ask again for what is already built.
+"""
+_OLD_CANNOT_SEE = """- See the project's files or coding agents' results, unless a node that holds them is
+  connected to you.
+"""
+_NEW_CANNOT_SEE = """- See the project's files. You see what coding agents built only through their as-built
+  notes.
 """
 
 #: The PM_CODE.md pm-code 0.2.x wrote for chats; replaced by DEFAULT_INSTRUCTIONS if unedited.
@@ -233,7 +262,10 @@ def ensure_instructions(root) -> bool:
         if current.startswith(_OLD_INSTRUCTIONS_START):
             path.write_text(with_skill(DEFAULT_INSTRUCTIONS), encoding="utf-8")
             return True
-        updated = with_skill(current.replace(_OLD_INPUT_BULLET, _NEW_INPUT_BULLET))
+        updated = current.replace(_OLD_INPUT_BULLET, _NEW_INPUT_BULLET)
+        if _AS_BUILT_BULLET not in updated:
+            updated = updated.replace(_NEW_INPUT_BULLET, _NEW_INPUT_BULLET + _AS_BUILT_BULLET)
+        updated = with_skill(updated.replace(_OLD_CANNOT_SEE, _NEW_CANNOT_SEE))
         if updated != current:
             path.write_text(updated, encoding="utf-8")
         return False
@@ -422,8 +454,48 @@ def prompt_body(intent: str, parent: str | None = None) -> str:
     return "\n\n".join(parts)
 
 
+#: The file every coding agent leaves at the root of its code folder, passed up to its prompt.
+AS_BUILT_FILE = "as-built.md"
+
+#: Added to every coding agent pm-code writes.
+AS_BUILT_TASK = (f"When you finish, write {AS_BUILT_FILE} at the root of the code folder: what you built and "
+                 "where, how to run and test it, where you differ from the task and why, and what is still "
+                 "missing. Keep it short; the prompt that planned you reads it.")
+
+
 def coding_agent_body(task: str, parent: str) -> str:
-    return "\n\n".join([section(parent, task), OUTLINE, _ref_block(parent)])
+    return "\n\n".join([section(parent, task), AS_BUILT_TASK, OUTLINE, _ref_block(parent)])
+
+
+def add_above_outline(body: str, text: str) -> str:
+    """*body* with *text* added at the end of the text above the map line."""
+    top, rest = split_chat(body)
+    top = f"{top}\n\n{text.strip()}" if top else text.strip()
+    return f"{top}\n\n{rest}".rstrip() + "\n" if rest else top + "\n"
+
+
+def set_section_above_outline(body: str, owner: str, text: str) -> str:
+    """Like :func:`set_section`, but a new section goes just above the map line, under the person's text."""
+    if _section_re(owner).search(body):
+        return set_section(body, owner, text)
+    return add_above_outline(body, section(owner, text))
+
+
+def remove_section(body: str, owner: str) -> str:
+    m = _section_re(owner).search(body)
+    if not m:
+        return body
+    return (body[:m.start()].rstrip() + "\n\n" + body[m.end():].lstrip()).strip() + "\n"
+
+
+def child_sections(body: str) -> dict[str, str]:
+    """``{agent: notes}`` from the ``[child:<agent>]`` sections in *body*."""
+    out = {}
+    for m in re.finditer(r"^\[child:([A-Za-z0-9_-]+)\][ \t]*$", body, re.MULTILINE):
+        text = section_text(body, f"child:{m.group(1)}")
+        if text is not None:
+            out[m.group(1)] = text
+    return out
 
 
 def _ref_block(parent: str) -> str:
@@ -550,7 +622,58 @@ class Session:
                 done.append((call, self._apply_one(prompt, call)))
             except WorkspaceError as exc:
                 done.append((call, f"skipped: {exc}"))
+        listed = {c.name for c in plan.calls if c.tool != "connect"}
+        if listed:  # an empty or failed answer drops nothing
+            for node in self.children(prompt):
+                if node["name"] in listed:
+                    continue
+                body = split_config(self.ws.source(node["name"]))[1]
+                if section_text(body, prompt) is None:
+                    continue  # the person's node, not this prompt's
+                kind = "coding_agent" if node["model_type"] == "coding_agent" else "prompt"
+                self.drop(node["name"])
+                done.append((Call(kind, node["name"]), "dropped"))
         return done, plan
+
+    def drop(self, name: str) -> list[str]:
+        """Move *name*'s file and its folder of children to ``.promptmap/dropped/``.
+
+        Nodes left that read a dropped node stop reading it.  Returns the
+        dropped node names.  Code the agents wrote stays in the code folder.
+        """
+        import shutil
+
+        map_path = self.ws.root / self.ws.map_dir
+        node = self._node(name)
+        folder = self.child_folder(name)
+        gone = [name] + [n["name"] for n in self.ws.nodes(folder + "/")]
+        archive = self.ws.root / ".promptmap" / "dropped"
+        for rel in [node["path"], folder]:
+            src = map_path / rel
+            if not src.exists():
+                continue
+            dst = archive / rel
+            if dst.exists():
+                shutil.rmtree(dst) if dst.is_dir() else dst.unlink()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+        for left in self.ws.nodes():
+            reads = [g for g in gone if g in left["depends_on"]]
+            if reads:
+                self._unread(left["name"], reads)
+        return gone
+
+    def _unread(self, name: str, gone: list[str]) -> None:
+        """Remove what *name* reads from the *gone* nodes: connect blocks, inherited code, sections."""
+        c = self.ws.construct()
+        if c.get_config(name).get("inherit_coding_folder") in gone:
+            self.ws.set_config(name, inherit_coding_folder=None)
+        body = split_config(self.ws.source(name))[1]
+        for g in gone:
+            body = re.sub(rf"\n*Input from {re.escape(g)}:\n\{{\{{ ref\('{re.escape(g)}(\.output)?'\) \}}\}}\n?",
+                          "\n", body)
+            body = remove_section(body, f"child:{g}")
+        self.ws.set_body(name, body)
 
     def _apply_one(self, prompt: str, call: Call) -> str:
         if call.tool == "connect":
@@ -624,11 +747,85 @@ class Session:
                 for call, status in self.apply(name)[0]:
                     applied.append((name, call, status))
             results = self._run(None)
+            notes = self.pass_up_as_built()
             if report:
                 report(i, applied, results)
-            if not any(s in ("created", "updated", "connected", "continues code") for _, _, s in applied):
+            changed = [s for _, _, s in applied if s in ("created", "updated", "connected", "continues code",
+                                                         "dropped")]
+            if not changed and not notes:
                 return i
         return rounds
+
+    # -- as-built notes ---------------------------------------------------------------------
+
+    def as_built(self, name: str) -> str | None:
+        """The ``as-built.md`` coding agent *name* wrote on its last successful run, or None."""
+        import json
+
+        from promptmap.files import ENVELOPE_PREFIX
+
+        row = self.ws._storage().get_latest_output(name)
+        if row is None:
+            return None
+        text = row["llm_output_validated"] or row["llm_output"] or ""
+        if text.startswith(ENVELOPE_PREFIX):
+            text = text[len(ENVELOPE_PREFIX):]
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return None
+        changes = value.get("changes") if isinstance(value, dict) else None
+        note = (changes or {}).get(AS_BUILT_FILE)
+        return note.strip() or None if isinstance(note, str) else None
+
+    def pass_up_as_built(self) -> list[str]:
+        """Copy as-built notes into the prompts above, bottom up; the prompts whose notes changed.
+
+        A prompt gets a ``[child:<agent>]`` section per coding agent below it: its own
+        agents' ``as-built.md``, and the sections its child prompts hold.
+        """
+        changed = []
+        for prompt in reversed(self._prompts_in_order()):
+            notes: dict[str, str] = {}
+            for child in self.children(prompt):
+                if child["model_type"] == "coding_agent":
+                    note = self.as_built(child["name"])
+                    if note:
+                        notes[child["name"]] = note
+                else:
+                    notes.update(child_sections(split_config(self.ws.source(child["name"]))[1]))
+            body = split_config(self.ws.source(prompt))[1]
+            new = body
+            for agent, note in sorted(notes.items()):
+                if section_text(new, f"child:{agent}") != note:
+                    new = set_section_above_outline(new, f"child:{agent}", note)
+            for agent in child_sections(new):
+                if agent not in notes:
+                    new = remove_section(new, f"child:{agent}")
+            if new != body:
+                self.ws.set_body(prompt, new)
+                changed.append(prompt)
+        return changed
+
+    # -- steering (for a chat front end) ------------------------------------------------------
+
+    def note(self, name: str, text: str) -> None:
+        """Add the person's *text* to *name*, outside every section: it wins over the parent's task."""
+        body = split_config(self.ws.source(name))[1]
+        self.ws.set_body(name, add_above_outline(body, _literal(text)))
+
+    def affected(self, name: str) -> list[str]:
+        """*name* and every node downstream of it: what reruns when *name* changes, upstream first."""
+        from graphlib import TopologicalSorter
+
+        nodes = self.ws.nodes()
+        hit = {name}
+        order = list(TopologicalSorter({n["name"]: n["depends_on"] for n in nodes}).static_order())
+        deps = {n["name"]: n["depends_on"] for n in nodes}
+        for n in order:
+            if any(d in hit for d in deps.get(n, [])):
+                hit.add(n)
+        return [n for n in order if n in hit]
 
     # -- the map ----------------------------------------------------------------------------
 

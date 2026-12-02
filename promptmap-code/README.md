@@ -27,7 +27,8 @@ never erase the working, build on it.
 - **Prompts break it down.** Each prompt splits its part into smaller prompts, until a
   part is small enough for one agent to build.
 - **Coding agents write the code.** The leaves are promptmap `coding_agent` nodes, with
-  everything they already do: their own folder, chaining, warm starts.
+  everything they already do: their own folder, chaining, warm starts. Each one writes
+  `as-built.md`, and pm-code passes it up, so the plan is revised against what exists.
 - **Steer from the top.** Edit the top prompt and run again. It revises its plan: adds
   nodes, rewrites its own section (`[plan] ... [/plan]`) in nodes it already made, and
   drops nodes the plan no longer needs. Only nodes whose task changed rerun, and they
@@ -60,9 +61,15 @@ only the part of the tree it touches.
    When `plan` later writes a different task for a node that exists, only its `[plan]`
    section is replaced; your edits outside it stay. The node reruns because its input
    changed: a prompt sees its previous input and output, a coding agent warm-starts from
-   its last change set. It stops when no output changes the
-   pipeline, or after `--rounds` (default 5).
-4. To refine, edit any `.prompt` file and run `pm-code` again.
+   its last change set. A node `plan` no longer lists is dropped: its file and its
+   children move to `.promptmap/dropped/`, so your edits can be restored. An answer
+   with no pm tool calls drops nothing.
+4. Every coding agent writes `as-built.md` at the root of its code folder. After each
+   round pm-code copies it into the prompt above as a `[child:<agent>] ... [/child:<agent>]`
+   section, and each prompt passes on the sections it holds, so the top prompt sees every
+   agent's notes. The prompt reruns and revises its plan against them.
+5. It stops when a round changes no node and no as-built note, or after `--rounds` (default 5).
+6. To refine, edit any `.prompt` file and run `pm-code` again.
 
 ## File names
 
@@ -136,4 +143,7 @@ s.create_prompt("plan", "A tiny python todo CLI.")
 s.build(rounds=5)          # run, apply pm tool calls, repeat until nothing changes
 print(s.ws.output("plan"))
 print(s.outline())
+
+s.note("build_cli", "Use click, not argparse.")   # your text, outside the parent's section
+print(s.affected("build_cli"))                    # what reruns when it changes
 ```

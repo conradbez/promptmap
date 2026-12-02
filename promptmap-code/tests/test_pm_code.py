@@ -393,3 +393,106 @@ def test_pm_code_md_from_0_3_0_loses_the_chat_wording(tmp_path):
     text = (tmp_path / "PM_CODE.md").read_text(encoding="utf-8")
     assert _NEW_INPUT_BULLET in text and "[agent]" not in text and "My rule." in text
     assert "chat" not in DEFAULT_INSTRUCTIONS.lower() and "turn" not in DEFAULT_INSTRUCTIONS.lower()
+
+
+# -- dropping nodes the plan no longer lists ---------------------------------------------
+
+def test_a_node_left_out_of_the_plan_is_dropped_with_its_children(ws):
+    first = "### prompt: storage\nPick storage.\n\n### coding_agent: build\nMake it."
+    s = Session(ws, llm_call=FakeLLM(first, "### coding_agent: build\nMake it."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    ws.add_node("deep", "{{ ref('storage') }}", folder="app/storage")
+    ws.add_node("mine", "My node.\n\n{{ ref('app') }}", folder="app")  # no [app] section: the person's
+    ws.connect("storage", "build")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build, no storage."))
+    s.run(["app"])
+    done = [(c.name, st) for c, st in s.apply("app")[0]]
+    assert ("storage", "dropped") in done and ("build", "exists") in done
+    names = {n["name"] for n in ws.nodes()}
+    assert names == {"app", "build", "mine"}
+    assert "ref('storage')" not in ws.source("build")
+    dropped = ws.root / ".promptmap" / "dropped" / "app"
+    assert (dropped / "storage.chat.prompt").exists() and (dropped / "storage" / "deep.prompt").exists()
+
+
+def test_an_answer_with_no_nodes_drops_nothing(ws):
+    s = Session(ws, llm_call=FakeLLM("### coding_agent: build\nMake it.", "Sorry, I could not plan this."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    ws.set_body("app", ws.source("app").split("}}\n", 1)[1].replace("Build.", "Build v2."))
+    s.run(["app"])
+    assert s.apply("app")[0] == []
+    assert "build" in {n["name"] for n in ws.nodes()}
+
+
+# -- as-built notes go up -------------------------------------------------------------
+
+def test_coding_agents_are_asked_for_as_built_notes(ws):
+    s = Session(ws, llm_call=FakeLLM("### coding_agent: build\nMake it."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    assert "as-built.md" in ws.source("build")
+    assert "[child:<agent>]" in (ws.root / "PM_CODE.md").read_text()
+
+
+def test_as_built_notes_pass_up_to_every_prompt_above(ws, monkeypatch):
+    s = Session(ws, llm_call=FakeLLM("### prompt: storage\nPick.\n\n### coding_agent: build\nMake it.",
+                                     "### coding_agent: db\nMake the db."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    s.run(["storage"])
+    s.apply("storage")
+    notes = {"build": "Built cli.py.", "db": "Built db.py with sqlite."}
+    monkeypatch.setattr(s, "as_built", lambda name: notes.get(name))
+    assert s.pass_up_as_built() == ["storage", "app"]
+    app = ws.source("app")
+    assert "[child:build]\nBuilt cli.py.\n[/child:build]" in app and "[child:db]\nBuilt db.py" in app
+    assert app.index("Build.") < app.index("[child:build]") < app.index(OUTLINE)
+    assert "[child:db]" in ws.source("storage") and "[child:build]" not in ws.source("storage")
+    assert s.pass_up_as_built() == []  # nothing new
+    notes["db"] = "Built db.py with postgres."
+    assert s.pass_up_as_built() == ["storage", "app"]
+    assert "postgres" in ws.source("app") and "sqlite" not in ws.source("app")
+    del notes["build"]
+    s.pass_up_as_built()
+    assert "[child:build]" not in ws.source("app")
+
+
+def test_as_built_reads_the_agents_last_change_set(ws):
+    import json
+
+    s = Session(ws)
+    st = ws._storage()
+    run = st.create_run(1)
+    st.upsert_model_pending(run, "build", "t", [], "coding_agent")
+    out = {"output": "done", "result": None, "changes": {"cli.py": "x", "as-built.md": "  Built cli.py.\n"}}
+    st.mark_model_success(run, "build", "p", json.dumps(out))
+    assert s.as_built("build") == "Built cli.py."
+    assert s.as_built("nothing") is None
+
+
+# -- steering --------------------------------------------------------------------------
+
+def test_note_adds_the_persons_text_outside_sections(ws):
+    s = Session(ws, llm_call=FakeLLM("### coding_agent: build\nMake it."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    s.note("build", "Use click, not argparse. {{ not jinja }}")
+    src = ws.source("build")
+    assert src.index("[/app]") < src.index("Use click") < src.index(OUTLINE)
+    assert "{% raw %}" in src
+
+
+def test_affected_lists_the_node_and_everything_downstream(ws):
+    s = Session(ws, llm_call=FakeLLM("### prompt: storage\nPick.\n\n### coding_agent: build\nMake it."))
+    s.create_prompt("app", "Build.")
+    s.run(["app"])
+    s.apply("app")
+    assert s.affected("app")[0] == "app" and set(s.affected("app")) == {"app", "storage", "build"}
+    assert s.affected("build") == ["build"]

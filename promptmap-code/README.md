@@ -11,9 +11,8 @@ pm-code "a tiny python todo CLI" -m anthropic/claude-sonnet-5-5   # writes map/p
 pm-code                                                # edit files in map/, then build again
 ```
 
-For now there is no chat and no editing commands: every change is an edit to a file. A
-chat front end that writes those edits for you, like the outliner and mind map in
-`prompt-build-tool-dnd`, is planned.
+Every change is an edit to a file. `pm-code --ui` opens a local page that makes those
+edits for you (see [The page](#the-page)); a chat that writes them is planned.
 
 ## Why pm-code
 
@@ -75,6 +74,31 @@ only the part of the tree it touches.
    the last one's code. An explicit `connect` between coding agents wins.
 6. It stops when a round changes no node and no as-built note, or after `--rounds` (default 5).
 7. To refine, edit any `.prompt` file and run `pm-code` again.
+
+## The page
+
+```bash
+pm-code --ui            # in the project folder; opens http://127.0.0.1:8765/
+```
+
+A small local page over the same files. It does not keep its own state: it reads
+`map/` every few seconds (edits in your editor show up) and every change writes a
+`.prompt` file.
+
+- **Outline:** chat and coding nodes as a tree, with each agent's folder and whether
+  it has run.
+- **A node:** its text (the part above the map line) to edit and save (⌘S), its last
+  output, and a coding agent's `as-built.md`.
+- **Add:** a chat or coding agent under a chat, or a new top-level chat. Nodes you add
+  are yours: no parent section, so the parent's plan never rewrites or drops them.
+- **Drop:** moves the node and its children to `.promptmap/dropped/`.
+- **Build:** runs `pm-code`'s build in the background; the log shows each node and pm
+  tool call. Editing is paused while it runs.
+
+No map picker, no auth, no settings: it serves the current folder on 127.0.0.1 only
+and refuses requests from other origins. The model comes from `settings.yml`, the key
+from the environment or `.env`; a missing key is shown in the header. `--port` and
+`--no-browser` change how it starts.
 
 ## File names
 

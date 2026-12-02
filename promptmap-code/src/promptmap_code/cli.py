@@ -5,6 +5,7 @@
 
     pm-code "build a todo CLI"   # writes map/plan.chat.prompt, then builds
     pm-code                      # builds the pipeline as the files now say
+    pm-code --ui                 # a local page to edit and build it
 
 Every pm-code node is a file: edit a ``.prompt`` to refine it and run again.
 A prompt's output calls pm tools with headings (``### coding_agent: x``,
@@ -175,7 +176,10 @@ def build(session, rounds: int) -> None:
 @click.option("--map-dir", default="map", show_default=True, help="Directory of .prompt files, under --root.")
 @click.option("--code-dir", default="src", show_default=True,
               help="Where coding_agent nodes write their code, relative to --root.")
-def main(instruction, name, model, rounds, root, map_dir, code_dir):
+@click.option("--ui", is_flag=True, help="Open a local page to edit and build the pipeline instead of building now.")
+@click.option("--port", default=8765, show_default=True, help="Port for --ui (0 picks a free one).")
+@click.option("--no-browser", is_flag=True, help="With --ui: do not open a browser.")
+def main(instruction, name, model, rounds, root, map_dir, code_dir, ui, port, no_browser):
     """Turn an instruction into a pipeline of prompts and coding agents, and build it.
 
     INSTRUCTION becomes map/<name>.chat.prompt.  Without it, pm-code runs the
@@ -194,7 +198,7 @@ def main(instruction, name, model, rounds, root, map_dir, code_dir):
                       "(any LiteLLM name), set $PM_CODE_MODEL, or run `promptmap init`.")
         sys.exit(2)
     missing = missing_api_keys(model_name)
-    if missing:
+    if missing and not ui:  # the page shows what is missing
         console.print(f"[red]Error:[/red] {escape(model_name)} needs {', '.join(missing)}, which is not set. "
                       f"Add it to {escape(str(root_path / '.env'))} or export it.")
         sys.exit(2)
@@ -220,8 +224,13 @@ def main(instruction, name, model, rounds, root, map_dir, code_dir):
             console.print(f"[red]Error:[/red] {escape(str(exc))} Edit its file to change it, or pass --name.")
             sys.exit(2)
         console.print(f"[green]wrote {escape(session.path(name))}[/green]")
-    elif not session.prompts():
-        console.print('[red]Error:[/red] no pm-code prompts yet. Run: pm-code "<what to build>"')
+    if ui:
+        from promptmap_code.ui import App, serve
+
+        serve(App(session, model=model_name, missing_keys=missing), port=port, open_browser=not no_browser)
+        return
+    if not instruction and not session.prompts():
+        console.print('[red]Error:[/red] no pm-code prompts yet. Run: pm-code "<what to build>" (or pm-code --ui)')
         sys.exit(2)
     build(session, rounds)
 

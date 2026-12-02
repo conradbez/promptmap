@@ -519,7 +519,7 @@ AS_BUILT_TASK = (f"When you finish, write {AS_BUILT_FILE} at the root of the cod
 
 
 def coding_agent_body(task: str, parent: str) -> str:
-    return "\n\n".join([section(parent, task), AS_BUILT_TASK, OUTLINE, _ref_block(parent)])
+    return "\n\n".join([section(parent, task), OUTLINE, AS_BUILT_TASK, _ref_block(parent)])
 
 
 def add_above_outline(body: str, text: str) -> str:
@@ -587,6 +587,32 @@ class Session:
         """A new pm-code prompt whose text starts with *intent*."""
         ensure_instructions(self.ws.root)
         self.ws.add_node(name, prompt_body(intent), dict(PROMPT_CONFIG), folder, tag=CHAT_TAG)
+
+    def add_child(self, parent: str, name: str, kind: str, text: str, folder: str = "") -> None:
+        """A node the person adds under *parent*: ``kind`` "chat" (a prompt) or "coding".
+
+        Its text sits outside every section, so it is the person's: *parent*'s
+        plan never rewrites or drops it.  *folder* is a coding agent's folder.
+        """
+        if parent not in {n["name"] for n in self.prompts()}:
+            raise WorkspaceError(f"'{parent}' is not a pm-code prompt.")
+        if kind not in ("chat", "coding"):
+            raise WorkspaceError("kind must be 'chat' or 'coding'.")
+        if any(n["name"] == name for n in self.ws.nodes()):
+            raise WorkspaceError(f"A node named '{name}' already exists.")
+        clean = _clean_folder(folder)
+        if folder.strip() and (not clean or kind != "coding"):
+            raise WorkspaceError("A folder is a relative path inside the project, for a coding agent.")
+        where = self.child_folder(parent)
+        if kind == "coding":
+            body = "\n\n".join([_literal(text), OUTLINE, AS_BUILT_TASK, _ref_block(parent)])
+            self.ws.add_coding_agent_node(name, body, folder=where, tag=CODING_TAG)
+            if clean:
+                self.ws.set_config(name, project=self.project_folder(clean))
+        else:
+            ensure_instructions(self.ws.root)
+            body = "\n\n".join([_literal(text), OUTLINE, _ref_block(parent), PREVIOUS_BLOCK])
+            self.ws.add_node(name, body, dict(PROMPT_CONFIG), where, tag=CHAT_TAG)
 
     def instructions_path(self) -> Path:
         return self.ws.root / INSTRUCTIONS_FILE

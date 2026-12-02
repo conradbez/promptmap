@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pm-code</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fafaf9; --panel: #ffffff; --line: #e7e5e4; --text: #1c1917; --muted: #78716c;
+    --chat: #4f46e5; --chat-bg: #eef2ff; --code: #047857; --code-bg: #ecfdf5;
+    --warn: #b45309; --err: #b91c1c; --sel: #f5f5f4; --accent: #1c1917;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0a09; --panel: #1c1917; --line: #292524; --text: #f5f5f4; --muted: #a8a29e;
+      --chat: #a5b4fc; --chat-bg: #1e1b4b; --code: #6ee7b7; --code-bg: #022c22;
+      --warn: #fbbf24; --err: #f87171; --sel: #292524; --accent: #f5f5f4;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+         display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+  button.danger { color: var(--err); }
+  code, pre, textarea, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header .brand { font-weight: 700; }
+  header .meta { min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  header .meta .bad { color: var(--err); font-weight: 600; }
+  .status { font-size: 12.5px; color: var(--muted); }
+  .status.on { color: var(--warn); }
+
+  main { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); min-height: 0; }
+  nav { border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; background: var(--panel); }
+  .row { display: flex; align-items: center; gap: 6px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
+  .row:hover { background: var(--sel); }
+  .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+  .row .name { overflow: hidden; text-overflow: ellipsis; }
+  .row .folder { color: var(--muted); font-size: 11.5px; }
+  .kind { font-size: 10.5px; font-weight: 700; letter-spacing: .03em; padding: 0 5px; border-radius: 4px; text-transform: uppercase; }
+  .kind.chat { color: var(--chat); background: var(--chat-bg); }
+  .kind.coding { color: var(--code); background: var(--code-bg); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); flex: none; }
+  .dot.done { background: var(--muted); }
+  .dot.run { border-color: var(--warn); background: var(--warn); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  nav .add-top { margin: 10px; }
+
+  section.detail { overflow: auto; padding: 16px 20px 40px; min-width: 0; }
+  .empty { max-width: 640px; margin: 8vh auto; }
+  .empty h1 { font-size: 22px; margin: 0 0 6px; }
+  .empty p { color: var(--muted); margin: 0 0 14px; }
+  .title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .title h2 { margin: 0; font-size: 18px; }
+  .chip { font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; }
+  .path { color: var(--muted); font-size: 12px; margin: 2px 0 12px; }
+  .path a { color: inherit; }
+  .actions { display: flex; gap: 6px; margin-left: auto; }
+  textarea { width: 100%; min-height: 180px; resize: vertical; padding: 10px; border: 1px solid var(--line);
+             border-radius: 8px; background: var(--panel); line-height: 1.5; }
+  textarea:focus, input:focus { outline: 2px solid var(--chat); outline-offset: -1px; }
+  .savebar { display: flex; align-items: center; gap: 8px; margin: 6px 0 18px; font-size: 12.5px; color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+  .tabs button { border: none; border-radius: 0; background: none; padding: 6px 12px; color: var(--muted); }
+  .tabs button.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  pre.out { white-space: pre-wrap; word-break: break-word; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 8px; padding: 12px; margin: 0; }
+  .form { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 16px; background: var(--panel); display: grid; gap: 8px; }
+  .form input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  .form .line { display: flex; gap: 8px; align-items: center; }
+  .form .line input { flex: 1; }
+  .err { color: var(--err); font-size: 12.5px; }
+
+  footer { border-top: 1px solid var(--line); background: var(--panel); }
+  footer summary { padding: 5px 14px; cursor: pointer; color: var(--muted); font-size: 12.5px; }
+  #log { max-height: 28vh; overflow: auto; padding: 0 14px 8px; margin: 0; font-size: 12px; }
+  #log div { white-space: pre-wrap; }
+  #log .error { color: var(--err); }
+  #log .tool { color: var(--code); }
+  #log .build, #log .round { font-weight: 600; }
+  #log .node { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">pm-code</span>
+  <span class="meta" id="meta"></span>
+  <span class="status" id="status"></span>
+  <button class="primary" id="build">Build</button>
+</header>
+<main>
+  <nav id="tree"></nav>
+  <section class="detail" id="detail"></section>
+</main>
+<footer>
+  <details id="logbox"><summary>Build log</summary><pre id="log"></pre></details>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const state = {
+  data: null,          // last /api/tree
+  sig: "",             // its JSON, to skip re-rendering when nothing changed
+  selected: null,      // node name
+  dirty: false,        // the editor holds unsaved text
+  tab: "output",
+  adding: null,        // {kind, parent} while the add form is open
+  error: "",
+  events: 0,
+  confirmDrop: false,
+};
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const value = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(value.error || res.statusText);
+  return value;
+}
+
+// -- loading -----------------------------------------------------------------------
+
+async function refresh(force = false) {
+  let data;
+  try { data = await api("GET", "/api/tree"); } catch (e) { $("status").textContent = "server not reachable"; return; }
+  const sig = JSON.stringify(data);
+  if (!force && sig === state.sig) return;
+  state.data = data; state.sig = sig;
+  if (state.selected && !byName(state.selected)) { state.selected = null; state.dirty = false; }
+  if (!state.selected && data.nodes.length) state.selected = roots()[0]?.name ?? data.nodes[0].name;
+  render();
+}
+
+async function pollEvents() {
+  try {
+    const { building, events } = await api("GET", `/api/events?since=${state.events}`);
+    if (events.length) {
+      const log = $("log");
+      for (const e of events) {
+        const div = document.createElement("div");
+        div.className = e.kind;
+        const time = new Date(e.t * 1000).toLocaleTimeString();
+        div.innerHTML = `${esc(time)} ${e.node ? `<span class="node">${esc(e.node)}</span> ` : ""}${esc(e.text)}`;
+        log.appendChild(div);
+      }
+      state.events += events.length;
+      log.scrollTop = log.scrollHeight;
+    }
+    if (building !== state.data?.building) refresh(true);
+  } catch (_) { /* refresh reports it */ }
+}
+
+// -- the tree ----------------------------------------------------------------------
+
+const byName = (name) => state.data?.nodes.find((n) => n.name === name);
+const children = (name) => state.data.nodes.filter((n) => n.parent === name);
+const roots = () => state.data.nodes.filter((n) => !n.parent || !byName(n.parent));
+
+function renderTree() {
+  const out = [];
+  const walk = (node, depth) => {
+    const dot = node.running ? "run" : node.output ? "done" : "";
+    out.push(`<div class="row ${node.name === state.selected ? "sel" : ""}" data-name="${esc(node.name)}"
+      style="padding-left:${10 + depth * 16}px" title="${esc(node.path)}">
+      <span class="dot ${dot}"></span><span class="kind ${node.kind}">${node.kind === "chat" ? "chat" : "code"}</span>
+      <span class="name">${esc(node.name)}</span>
+      ${node.folder ? `<span class="folder">${esc(node.folder)}/</span>` : ""}</div>`);
+    for (const c of children(node.name)) walk(c, depth + 1);
+  };
+  roots().forEach((r) => walk(r, 0));
+  out.push(`<button class="add-top" data-act="add-root">+ Top-level chat</button>`);
+  $("tree").innerHTML = out.join("");
+}
+
+// -- the selected node -------------------------------------------------------------
+
+function renderDetail() {
+  const d = $("detail");
+  const data = state.data;
+  if (!data.nodes.length || state.adding?.parent === null) {
+    d.innerHTML = addForm(null, "chat", !data.nodes.length);
+    return;
+  }
+  const n = byName(state.selected);
+  if (!n) { d.innerHTML = `<p class="hint">Pick a node on the left.</p>`; return; }
+  const kids = children(n.name);
+  const tabs = [["output", "Output"]];
+  if (n.kind === "coding") tabs.push(["as_built", "As-built"]);
+  if (!tabs.some(([k]) => k === state.tab)) state.tab = "output";
+  const shown = state.tab === "as_built" ? n.as_built : n.output;
+  const lock = data.building ? "disabled" : "";
+  d.innerHTML = `
+    <div class="title">
+      <span class="kind ${n.kind}">${n.kind === "chat" ? "chat" : "coding agent"}</span>
+      <h2>${esc(n.name)}</h2>
+      ${n.parent ? `<span class="chip">${n.owned ? "planned by " : "yours, under "}${esc(n.parent)}</span>` : `<span class="chip">top level</span>`}
+      ${n.folder ? `<span class="chip">writes ${esc(n.folder)}/</span>` : ""}
+      ${n.inherits ? `<span class="chip">continues ${esc(n.inherits)}</span>` : ""}
+      <div class="actions">
+        ${n.kind === "chat" ? `<button data-act="add" data-kind="chat" ${lock}>+ Chat</button>
+                               <button data-act="add" data-kind="coding" ${lock}>+ Coding agent</button>` : ""}
+        ${state.confirmDrop
+          ? `<button class="danger" data-act="drop-yes" ${lock}>Drop ${esc(n.name)}${kids.length ? " and its children" : ""}?</button><button data-act="drop-no">Keep</button>`
+          : `<button class="danger" data-act="drop" ${lock}>Drop</button>`}
+      </div>
+    </div>
+    <div class="path mono">${esc(n.path)}${n.parent ? ` · reads <a href="#" data-go="${esc(n.parent)}">${esc(n.parent)}</a>` : ""}</div>
+    ${state.adding && state.adding.parent === n.name ? addForm(n.name, state.adding.kind, false) : ""}
+    <textarea id="editor" spellcheck="false" ${lock}></textarea>
+    <div class="savebar">
+      <button id="save" ${lock}>Save</button>
+      <span id="dirty">${data.building ? "Editing is paused while a build runs." : "Saved to the file. ⌘S saves."}</span>
+    </div>
+    <p class="hint">${n.parent && n.owned
+      ? `The <code>[${esc(n.parent)}]</code> section is the task from ${esc(n.parent)}: it is replaced when that plan changes. Write your own guidance outside it; yours wins.`
+      : "This text is the node's instruction. Edit it and Build: only what it feeds reruns."}</p>
+    <div class="tabs">${tabs.map(([k, label]) => `<button data-tab="${k}" class="${state.tab === k ? "on" : ""}">${label}</button>`).join("")}</div>
+    <pre class="out">${shown ? esc(shown) : `<span class="hint">${n.running ? "Running…" : state.tab === "as_built" ? "No as-built.md yet." : "Not run yet. Press Build."}</span>`}</pre>`;
+  const ed = $("editor");
+  ed.value = n.text;
+  ed.addEventListener("input", () => { state.dirty = true; $("dirty").textContent = "Unsaved changes"; });
+}
+
+function addForm(parent, kind, first) {
+  const isCoding = kind === "coding";
+  return `<div class="${first ? "empty" : ""}">
+    ${first ? `<h1>What do you want to build?</h1><p>This becomes <code>map/plan.chat.prompt</code>. Build turns it into chats and coding agents.</p>` : ""}
+    <form class="form" id="addform" data-parent="${esc(parent ?? "")}" data-kind="${kind}">
+      ${first ? "" : `<strong>${parent ? `New ${isCoding ? "coding agent" : "chat"} under ${esc(parent)}` : "New top-level chat"}</strong>`}
+      <div class="line"><label for="f-name">Name</label><input id="f-name" required pattern="[A-Za-z0-9_-]+" value="${first ? "plan" : ""}" placeholder="letters, digits, _ and -"></div>
+      ${isCoding ? `<div class="line"><label for="f-folder">Folder</label><input id="f-folder" placeholder="optional, e.g. api (→ src/api)"></div>` : ""}
+      <textarea id="f-text" required placeholder="${isCoding ? "What this agent should build." : first ? "A small todo app with a CLI and an API." : "What this chat should work out."}"></textarea>
+      <div class="line"><button class="primary" type="submit">${first ? "Create" : "Add"}</button>
+        ${first ? "" : `<button type="button" data-act="cancel">Cancel</button>`}
+        <span class="err">${esc(state.error)}</span></div>
+    </form></div>`;
+}
+
+function renderHeader() {
+  const d = state.data;
+  const keys = d.missing_keys.length ? ` · <span class="bad">missing ${esc(d.missing_keys.join(", "))}</span>` : "";
+  $("meta").innerHTML = `${esc(d.model || "no model")}${keys} · ${esc(d.root)} · code → ${esc(d.code_dir)}`;
+  $("status").textContent = d.building ? "building…" : state.error && !state.adding ? state.error : "";
+  $("status").className = "status" + (d.building ? " on" : "");
+  $("build").disabled = d.building || !d.nodes.length;
+}
+
+function render() {
+  renderHeader();
+  renderTree();
+  // Keep what the person is typing: only the tree and header update under it.
+  if (state.dirty && byName(state.selected)) return;
+  const typing = document.activeElement?.closest?.("#addform");
+  if (typing) return;
+  renderDetail();
+}
+
+// -- actions -----------------------------------------------------------------------
+
+async function save() {
+  const n = byName(state.selected);
+  if (!n || !$("editor")) return;
+  try {
+    await api("PUT", `/api/node/${encodeURIComponent(n.name)}`, { text: $("editor").value });
+    state.dirty = false; state.error = "";
+    await refresh(true);
+  } catch (e) { $("dirty").textContent = e.message; }
+}
+
+function select(name) {
+  if (state.dirty) save();  // no browser dialogs: keep the edit, then move
+  state.selected = name; state.dirty = false; state.adding = null; state.confirmDrop = false; state.error = "";
+  render(); renderDetail();
+}
+
+document.addEventListener("click", async (ev) => {
+  const row = ev.target.closest(".row");
+  if (row) return select(row.dataset.name);
+  const go = ev.target.closest("[data-go]");
+  if (go) { ev.preventDefault(); return select(go.dataset.go); }
+  const tab = ev.target.closest("[data-tab]");
+  if (tab) { state.tab = tab.dataset.tab; return renderDetail(); }
+  const act = ev.target.closest("[data-act]")?.dataset.act;
+  if (!act) return;
+  if (act === "add-root") { state.adding = { kind: "chat", parent: null }; state.error = ""; return renderDetail(); }
+  if (act === "add") { state.adding = { kind: ev.target.dataset.kind, parent: state.selected }; state.error = ""; renderDetail(); $("f-name")?.focus(); return; }
+  if (act === "cancel") { state.adding = null; state.error = ""; return renderDetail(); }
+  if (act === "drop") { state.confirmDrop = true; return renderDetail(); }
+  if (act === "drop-no") { state.confirmDrop = false; return renderDetail(); }
+  if (act === "drop-yes") {
+    try { await api("DELETE", `/api/node/${encodeURIComponent(state.selected)}`, {}); state.selected = null; }
+    catch (e) { state.error = e.message; }
+    state.confirmDrop = false; state.dirty = false;
+    return refresh(true);
+  }
+});
+
+document.addEventListener("submit", async (ev) => {
+  if (ev.target.id !== "addform") return;
+  ev.preventDefault();
+  const f = ev.target;
+  const body = { name: $("f-name").value.trim(), kind: f.dataset.kind, text: $("f-text").value,
+                 parent: f.dataset.parent || null, folder: $("f-folder")?.value || "" };
+  try {
+    await api("POST", "/api/node", body);
+    state.adding = null; state.error = ""; state.selected = body.name; state.dirty = false;
+    document.activeElement?.blur();
+    await refresh(true); renderDetail();
+  } catch (e) { state.error = e.message; f.querySelector(".err").textContent = e.message; }
+});
+
+document.addEventListener("keydown", (ev) => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === "s") { ev.preventDefault(); save(); }
+});
+
+$("build").addEventListener("click", async () => {
+  if (state.dirty) await save();
+  try { await api("POST", "/api/build", { rounds: 5 }); $("logbox").open = true; }
+  catch (e) { state.error = e.message; }
+  refresh(true);
+});
+
+// Files change under the page (your editor, a build): keep reading them.
+refresh(true);
+setInterval(() => refresh(), 2500);
+setInterval(pollEvents, 1000);
+</script>
+</body>
+</html>

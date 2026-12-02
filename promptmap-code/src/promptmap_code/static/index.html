@@ -33,6 +33,8 @@
   header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
   header .brand { font-weight: 700; }
   header .meta { min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  header .rounds { color: var(--muted); font-size: 12.5px; }
+  header .rounds input { width: 3.5em; margin-left: 4px; }
   header .meta .bad { color: var(--err); font-weight: 600; }
   .status { font-size: 12.5px; color: var(--muted); }
   .status.on { color: var(--warn); }
@@ -94,6 +96,8 @@
   <span class="brand">pm-code</span>
   <span class="meta" id="meta"></span>
   <span class="status" id="status"></span>
+  <label class="rounds" title="Run-and-apply rounds. One passes as-built notes up for the next build.">rounds
+    <input id="rounds" type="number" min="1" value="1"></label>
   <button class="primary" id="build">Build</button>
 </header>
 <main>
@@ -329,7 +333,7 @@ document.addEventListener("keydown", (ev) => {
 
 $("build").addEventListener("click", async () => {
   if (state.dirty) await save();
-  try { await api("POST", "/api/build", { rounds: 5 }); $("logbox").open = true; }
+  try { await api("POST", "/api/build", { rounds: Math.max(1, parseInt($("rounds").value, 10) || 1) }); $("logbox").open = true; }
   catch (e) { state.error = e.message; }
   refresh(true);
 });

@@ -210,6 +210,15 @@ def test_build_applies_outputs_until_nothing_changes(ws):
     assert ws.output("storage") == "Use sqlite." and len(llm.prompts) == 2
 
 
+def test_build_defaults_to_one_round_and_leaves_the_rest_for_the_next_run(ws):
+    llm = FakeLLM("### prompt: storage\nPick storage.", "Use sqlite.")
+    s = Session(ws, llm_call=llm)
+    s.create_prompt("app", "Build.")
+    assert s.build() == 1 and s.pending
+    assert ws.output("storage") == "Use sqlite." and len(llm.prompts) == 2
+    assert s.build() == 1 and not s.pending and len(llm.prompts) == 2
+
+
 def test_pm_code_md_carries_the_latest_promptmap_skill(ws):
     skill = skill_text()
     assert skill and "# promptmap" in skill and not skill.startswith("---")

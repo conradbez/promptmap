@@ -65,8 +65,8 @@ calls drops nothing, so a failed or empty answer cannot wipe the tree.
 As-built notes go up
 --------------------
 Every coding agent writes ``as-built.md`` (what it really built) at the root of
-its code folder.  After each round pm-code copies those notes into the prompt
-above as ``[child:<agent>] ... [/child:<agent>]`` sections, so the plan is
+its code folder.  At the end of each round pm-code copies those notes into the prompt
+above (a build is one round by default, so the next run picks them up) as ``[child:<agent>] ... [/child:<agent>]`` sections, so the plan is
 revised against what exists.  A prompt passes on the notes it holds, so the
 top prompt sees every agent's.
 
@@ -575,6 +575,8 @@ class Session:
         self.progress = progress
         #: Extra ``promptmap.run`` arguments for every run (tests pass ``llm_call``).
         self.run_kwargs = run_kwargs
+        #: After ``build``: its last round left changes for the next run to pick up.
+        self.pending = False
 
     # -- prompts ------------------------------------------------------------------------
 
@@ -868,14 +870,19 @@ class Session:
         """Run *names* (and their upstream), or every node, reporting progress."""
         return self._run(names)
 
-    def build(self, rounds: int = 5, report: Callable[[int, list[tuple[str, Call, str]], Any], None] | None = None
+    def build(self, rounds: int = 1, report: Callable[[int, list[tuple[str, Call, str]], Any], None] | None = None
               ) -> int:
-        """Run everything, apply every prompt's pm tool calls, and repeat until nothing changes.
+        """Run everything and apply every prompt's pm tool calls, *rounds* times at most.
 
-        Unchanged nodes are cache hits, so each round runs only what is new.
-        ``report(round, [(prompt, call, status)], results)`` after each round.
-        Returns the number of rounds run.
+        One round (the default) runs each prompt, applies its pm tool calls, runs the
+        nodes they feed, then passes the as-built notes up into the prompts above: the
+        next run (or round) revises the plan against them.  More rounds repeat that
+        until nothing changes.  Unchanged nodes are cache hits, so each round runs only
+        what is new.  ``report(round, [(prompt, call, status)], results)`` after each
+        round.  Returns the number of rounds run; ``self.pending`` is True when the
+        last round left changes (notes passed up, nodes changed) for a next run.
         """
+        self.pending = False
         for i in range(1, rounds + 1):
             ensure_instructions(self.ws.root)
             applied = []
@@ -891,7 +898,8 @@ class Session:
                 report(i, applied, results)
             changed = [s for _, _, s in applied if s in ("created", "updated", "connected", "continues code",
                                                          "dropped", "chained", "unchained")]
-            if not changed and not notes:
+            self.pending = bool(changed or notes)
+            if not self.pending:
                 return i
         return rounds
 

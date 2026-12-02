@@ -144,7 +144,7 @@ def _print_round(i: int, applied, results) -> None:
 
 
 def build(session, rounds: int) -> None:
-    """Run the pipeline and apply the pm tool calls in prompt outputs until nothing changes."""
+    """Run the pipeline and apply the pm tool calls in prompt outputs, *rounds* times at most."""
     try:
         n = session.build(rounds, report=_print_round)
     except KeyboardInterrupt:
@@ -153,8 +153,9 @@ def build(session, rounds: int) -> None:
     except Exception as exc:  # noqa: BLE001
         console.print(f"[red]Error:[/red] {escape(str(exc))}")
         sys.exit(1)
-    if n >= rounds:
-        console.print(f"[yellow]Stopped after {rounds} rounds; outputs still create nodes.[/yellow]")
+    if session.pending:
+        console.print(f"[yellow]Ran {n} round{'s' if n != 1 else ''}; the changes and as-built notes it passed up "
+                      f"are picked up on the next run (pm-code again, or --rounds N to keep going).[/yellow]")
     for node in session.prompts():
         out = session.ws.output(node["name"])
         if out:
@@ -169,8 +170,9 @@ def build(session, rounds: int) -> None:
 @click.option("--model", "-m", default=None, metavar="PROVIDER/MODEL",
               help="LiteLLM model for the nodes, written to settings.yml when the project has none. "
                    "Default: settings.yml's, then $PM_CODE_MODEL.")
-@click.option("--rounds", default=5, show_default=True,
-              help="Most run-and-apply rounds before stopping.")
+@click.option("--rounds", "-r", default=1, show_default=True, type=click.IntRange(min=1),
+              help="Run-and-apply rounds. One round passes as-built notes up for the next run; "
+                   "more rounds repeat until nothing changes.")
 @click.option("--root", default=".", show_default=True, type=click.Path(file_okay=False),
               help="The promptmap project (map/, settings.yml, .promptmap/).")
 @click.option("--map-dir", default="map", show_default=True, help="Directory of .prompt files, under --root.")

@@ -34,8 +34,10 @@ never erase the working, build on it.
   revise their last answer or change set instead of starting over.
 - **Steer any level.** Write in any lower prompt, outside the parent's section. Your
   text wins over the parent's, and only that node and the nodes below it rerun.
-- **It knows when it is done.** A build stops when a run changes no output and adds no
-  node, or after `--rounds`. Running again with no edits calls no model.
+- **One round per run.** A build runs each prompt, applies its pm tool calls, runs
+  the nodes they feed, and passes the as-built notes up; the next run revises the plan
+  against them. `--rounds N` repeats that up to N times, stopping early when a round
+  changes no output and adds no node. Running again with no edits calls no model.
 
 The result: a large build stays a set of small, readable files, and a change costs
 only the part of the tree it touches.
@@ -63,16 +65,18 @@ only the part of the tree it touches.
    its last change set. A node `plan` no longer lists is dropped: its file and its
    children move to `.promptmap/dropped/`, so your edits can be restored. An answer
    with no pm tool calls drops nothing.
-4. Every coding agent writes `as-built.md` at the root of its code folder. After each
-   round pm-code copies it into the prompt above as a `[child:<agent>] ... [/child:<agent>]`
+4. Every coding agent writes `as-built.md` at the root of its code folder. At the end of
+   each round pm-code copies it into the prompt above as a `[child:<agent>] ... [/child:<agent>]`
    section, and each prompt passes on the sections it holds, so the top prompt sees every
-   agent's notes. The prompt reruns and revises its plan against them.
+   agent's notes. On the next run (or round) the prompt reruns and revises its plan against them.
 5. `(cli)` after a coding agent's name is its folder in the code folder (`src/cli`);
    without one it writes the whole code folder. Agents in different folders run at the
    same time. Agents of one output that share a folder are chained in heading order
    (`inherit_coding_folder`): they run one after another, in a known order, each continuing
    the last one's code. An explicit `connect` between coding agents wins.
-6. It stops when a round changes no node and no as-built note, or after `--rounds` (default 5).
+6. By default a build is one round: changes and notes it passes up are picked up by the
+   next `pm-code` run. `--rounds N` (`-r N`) runs up to N rounds, stopping early when a round
+   changes no node and no as-built note.
 7. To refine, edit any `.prompt` file and run `pm-code` again.
 
 ## The page
@@ -92,7 +96,7 @@ A small local page over the same files. It does not keep its own state: it reads
 - **Add:** a chat or coding agent under a chat, or a new top-level chat. Nodes you add
   are yours: no parent section, so the parent's plan never rewrites or drops them.
 - **Drop:** moves the node and its children to `.promptmap/dropped/`.
-- **Build:** runs `pm-code`'s build in the background; the log shows each node and pm
+- **Build:** runs `pm-code`'s build in the background (one round; set `rounds` beside it for more); the log shows each node and pm
   tool call. Editing is paused while it runs.
 
 No map picker, no auth, no settings: it serves the current folder on 127.0.0.1 only
@@ -169,7 +173,9 @@ from promptmap_code import Session
 
 s = Session(Workspace("."))
 s.create_prompt("plan", "A tiny python todo CLI.")
-s.build(rounds=5)          # run, apply pm tool calls, repeat until nothing changes
+s.build()                  # one round: run, apply pm tool calls, pass as-built notes up
+s.build(rounds=5)          # repeat until nothing changes, 5 rounds at most
+print(s.pending)           # the last round left changes for the next run
 print(s.ws.output("plan"))
 print(s.outline())
 

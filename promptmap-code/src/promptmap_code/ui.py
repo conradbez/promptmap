@@ -17,7 +17,7 @@ API (JSON)::
     POST   /api/node                 {name, kind, text, parent?, folder?}: add a node (yours)
     PUT    /api/node/<name>          {text}: replace the text above the map line
     DELETE /api/node/<name>          drop it (moved to .promptmap/dropped/)
-    POST   /api/build                {rounds?}: build in the background
+    POST   /api/build                {rounds?}: build in the background (default 1 round)
     GET    /api/events?since=<n>     build log from event n on
 """
 
@@ -152,7 +152,7 @@ class App:
 
     # -- building -------------------------------------------------------------------------
 
-    def start_build(self, rounds: int = 5) -> dict:
+    def start_build(self, rounds: int = 1) -> dict:
         with self.build.lock:
             if self.build.running:
                 raise Conflict("A build is already running.")
@@ -163,7 +163,7 @@ class App:
     def _build(self, rounds: int) -> None:
         import promptmap
 
-        self.build.add("build", f"build started (up to {rounds} rounds)")
+        self.build.add("build", f"build started ({rounds} round{'s' if rounds != 1 else ''} at most)")
 
         def report(i, applied, results):
             for name, value in results.items():
@@ -176,8 +176,9 @@ class App:
 
         try:
             n = self.session.build(rounds, report=report)
-            note = f"stopped after {rounds} rounds; outputs still change the pipeline" if n >= rounds else \
-                f"done in {n} round{'s' if n != 1 else ''}"
+            done = f"{n} round{'s' if n != 1 else ''}"
+            note = f"ran {done}; changes and as-built notes passed up are picked up on the next build" \
+                if self.session.pending else f"done in {done}; nothing left to change"
             self.build.add("build", note)
         except Exception as exc:  # noqa: BLE001 — shown on the page
             self.build.add("error", f"build failed: {exc}")
@@ -280,7 +281,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if path == "/api/node":
                 self._write(lambda: app.add(self._body()))
             elif path == "/api/build":
-                self._write(lambda: app.start_build(int(self._body().get("rounds") or 5)))
+                self._write(lambda: app.start_build(max(1, int(self._body().get("rounds") or 1))))
             else:
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 

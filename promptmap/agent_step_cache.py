@@ -15,6 +15,13 @@ It lives next to the run database (``.promptmap/agent_steps.db``), separate
 from the prompt cache, and is cleared with it: ``promptmap run --clear-cache``
 and ``promptmap clear-cache`` forget the steps too.
 
+Command output that changes from run to run on its own (test durations,
+timestamps, ``ls -l`` dates, memory addresses, temp folder names, download
+rates) would end the replay at the first such step.  The key therefore sees
+that output with those parts replaced by placeholders (:func:`normalise`);
+the agent itself always sees the real output.  The system prompt, the task
+(the first two messages) and the agent's own messages are keyed exactly.
+
 ``PROMPTMAP_AGENT_STEP_CACHE`` overrides the path; ``0`` / ``off`` turns the
 cache off.
 """
@@ -24,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -59,9 +67,64 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+#: Bumped when the key changes shape, so old rows are simply never hit.
+_KEY_VERSION = 2
+
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+
+#: (pattern, placeholder) — run-to-run noise in command output.  Order
+#: matters: whole timestamps before their clock-time and number parts.
+_VOLATILE: list[tuple[re.Pattern, str]] = [(re.compile(p), r) for p, r in [
+    # 2026-12-02T10:31:07.123Z, 2026-12-02 10:31:07+01:00
+    (r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>"),
+    # ls -l: "Dec  2 10:31" / "Dec  2  2025";  date: "Wed Dec  2 10:31:07 CET 2026"
+    (_MONTH + r"\s+\d{1,2}\s+(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s+[A-Z]{2,5})?(?:\s+\d{4})?|\d{4})", "<time>"),
+    (r"(?<![\d:])\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?(?![\d:])", "<time>"),
+    # 2.74s, 13 ms, 0.5 seconds, 120µs
+    (r"(?<![\w.])\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|secs?|seconds?)\b", "<duration>"),
+    # 3.2 MB/s, 512kB/s
+    (r"(?<![\w.])\d+(?:\.\d+)?\s?[kKMGT]?i?B/s\b", "<rate>"),
+    # 0x7f3a9c2b1d40
+    (r"\b0x[0-9a-fA-F]{6,}\b", "<addr>"),
+    # tempfile.mkdtemp / NamedTemporaryFile names: tmpk3j_9x2a, promptmap-agent-3f9a2c1b
+    (r"\btmp[a-z0-9_]{6,}\b", "tmp<rand>"),
+    (r"\b(promptmap-(?:coding-)?agent-)[a-z0-9_]{6,}\b", r"\1<rand>"),
+    # progress bars
+    (r"[━─█▉▊▋▌▍▎▏░▒▓■#=]{8,}", "<bar>"),
+]]
+
+
+def normalise(text: str) -> str:
+    """*text* with run-to-run noise replaced by placeholders (for the key only)."""
+    for pattern, placeholder in _VOLATILE:
+        text = pattern.sub(placeholder, text)
+    return text
+
+
+def _normalise_message(message: Any) -> Any:
+    # Only command output: an assistant message holds the commands themselves.
+    if not isinstance(message, dict) or message.get("role") == "assistant":
+        return message
+    content = message.get("content")
+    if isinstance(content, str):
+        return {**message, "content": normalise(content)}
+    if isinstance(content, list):  # [{"type": "text", "text": ...}, ...]
+        return {**message, "content": [
+            {**part, "text": normalise(part["text"])}
+            if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+            for part in content
+        ]}
+    return message
+
+
 def step_key(llm_name: str, messages: list, kwargs: dict) -> str:
-    """The exact request, as a hash: model, every message, every parameter."""
-    blob = json.dumps({"model": llm_name, "messages": messages, "kwargs": kwargs},
+    """The request, as a hash: model, every message, every parameter.
+
+    Command output (non-assistant messages after the system prompt and the
+    task) goes through :func:`normalise`.
+    """
+    keyed = list(messages[:2]) + [_normalise_message(m) for m in messages[2:]]
+    blob = json.dumps({"v": _KEY_VERSION, "model": llm_name, "messages": keyed, "kwargs": kwargs},
                       sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 

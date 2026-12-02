@@ -121,3 +121,46 @@ def test_scratch_dir_is_stable_but_never_shared():
             assert b != a  # same key while a is in use: a random folder
     with agent_step_cache.scratch_dir("pm-test-", "k") as c:
         assert c == a and not (c / "left-over").exists()
+
+
+def test_restart_replays_past_output_that_differs_only_in_noise(monkeypatch):
+    """A step whose output carries a fresh duration must not end the replay."""
+    noisy = 'python3 -c "import time; print(\'1 passed in %.6fs\' % (time.time() % 1))"'
+    monkeypatch.setitem(globals(), "COMMANDS", [noisy, *COMMANDS[1:]])
+    first = scripted_llm(monkeypatch, die_at=3)
+    with pytest.raises(KeyboardInterrupt):
+        run_models({"fix": MODEL})
+    assert len(first) == 3
+
+    again = scripted_llm(monkeypatch)
+    _, _, results = run_models({"fix": MODEL})
+    assert results["fix"].value["output"].strip() == "all done"
+    # Steps 1-3 replayed although step 1 printed a different time; only step 4 is live.
+    assert len(again) == 1
+
+
+def test_key_still_tells_real_differences_apart():
+    def key(observation, command="pytest"):
+        return agent_step_cache.step_key("m", [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "task at 10:31:07"},
+            {"role": "assistant", "content": command},
+            {"role": "user", "content": observation},
+        ], {})
+
+    assert key("3 passed in 2.74s") == key("3 passed in 0.91s")
+    assert key("<x at 0x7f3a9c2b1d40>") == key("<x at 0x7f00deadbeef>")
+    assert key("3 passed in 2.74s") != key("2 passed, 1 failed in 2.74s")
+    assert key("ok", "sleep 5s") != key("ok", "sleep 10s")  # commands are exact
+    task = lambda t: agent_step_cache.step_key("m", [{"role": "system", "content": "s"},
+                                                     {"role": "user", "content": t}], {})
+    assert task("deadline 10:31:07") != task("deadline 11:00:00")  # the task is exact
+
+
+def test_normalise_placeholders():
+    n = agent_step_cache.normalise
+    assert n("-rw-r--r--  1 me  staff  3 Dec  2 10:31 note.txt") == "-rw-r--r--  1 me  staff  3 <time> note.txt"
+    assert n("2026-12-02T10:31:07.123Z start") == "<time> start"
+    assert n("/tmp/tmpk3j_9x2a/x") == "/tmp/tmp<rand>/x"
+    assert n("x (3.2 MB/s) ━━━━━━━━━━ 100%") == "x (<rate>) <bar> 100%"
+    assert n("version 2.74, ran 12 tests") == "version 2.74, ran 12 tests"

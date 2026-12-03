@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pm-code</title>
+<link rel="stylesheet" href="https://ka-f.webawesome.com/webawesome@3.15.0/styles/themes/default.css">
+<script type="module" src="https://ka-f.webawesome.com/webawesome@3.15.0/webawesome.loader.js"></script>
 <style>
   :root {
     color-scheme: light dark;
@@ -41,11 +43,10 @@
 
   main { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); min-height: 0; }
   nav { border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; background: var(--panel); }
-  .row { display: flex; align-items: center; gap: 6px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
-  .row:hover { background: var(--sel); }
-  .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
-  .row .name { overflow: hidden; text-overflow: ellipsis; }
-  .row .folder { color: var(--muted); font-size: 11.5px; }
+  wa-tree { --indent-size: 14px; --indent-guide-width: 1px; --indent-guide-color: var(--line); font-size: 13.5px; padding: 0 4px; }
+  wa-tree-item::part(label) { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+  wa-tree-item .name { overflow: hidden; text-overflow: ellipsis; }
+  wa-tree-item .folder { color: var(--muted); font-size: 11.5px; }
   .kind { font-size: 10.5px; font-weight: 700; letter-spacing: .03em; padding: 0 5px; border-radius: 4px; text-transform: uppercase; }
   .kind.chat { color: var(--chat); background: var(--chat-bg); }
   .kind.coding { color: var(--code); background: var(--code-bg); }
@@ -117,6 +118,7 @@ const state = {
   data: null,          // last /api/tree
   sig: "",             // its JSON, to skip re-rendering when nothing changed
   selected: null,      // node name
+  collapsed: new Set(),// tree items the person folded; everything else stays open
   dirty: false,        // the editor holds unsaved text
   tab: "output",
   adding: null,        // {kind, parent} while the add form is open
@@ -174,21 +176,31 @@ const byName = (name) => state.data?.nodes.find((n) => n.name === name);
 const children = (name) => state.data.nodes.filter((n) => n.parent === name);
 const roots = () => state.data.nodes.filter((n) => !n.parent || !byName(n.parent));
 
+// One <wa-tree-item> per node, nested like the plan. The tree is rebuilt from the
+// files on each change, so open/closed and the selection live in `state`.
 function renderTree() {
-  const out = [];
-  const walk = (node, depth) => {
+  const item = (node) => {
     const dot = node.running ? "run" : node.output ? "done" : "";
-    out.push(`<div class="row ${node.name === state.selected ? "sel" : ""}" data-name="${esc(node.name)}"
-      style="padding-left:${10 + depth * 16}px" title="${esc(node.path)}">
+    const kids = children(node.name);
+    return `<wa-tree-item data-name="${esc(node.name)}" title="${esc(node.path)}"
+      ${node.name === state.selected ? "selected" : ""} ${kids.length && !state.collapsed.has(node.name) ? "expanded" : ""}>
       <span class="dot ${dot}"></span><span class="kind ${node.kind}">${node.kind === "chat" ? "chat" : "code"}</span>
       <span class="name">${esc(node.name)}</span>
-      ${node.folder ? `<span class="folder">${esc(node.folder)}/</span>` : ""}</div>`);
-    for (const c of children(node.name)) walk(c, depth + 1);
+      ${node.folder ? `<span class="folder">${esc(node.folder)}/</span>` : ""}
+      ${kids.map(item).join("")}</wa-tree-item>`;
   };
-  roots().forEach((r) => walk(r, 0));
-  out.push(`<button class="add-top" data-act="add-root">+ Top-level chat</button>`);
-  $("tree").innerHTML = out.join("");
+  $("tree").innerHTML = `<wa-tree id="wtree" selection="single">${roots().map(item).join("")}</wa-tree>
+    <button class="add-top" data-act="add-root">+ Top-level chat</button>`;
 }
+
+// The tree's own events: pick a node, remember what was folded.
+$("tree").addEventListener("wa-selection-change", (ev) => {
+  const picked = ev.detail?.selection?.[0] ?? $("wtree")?.querySelector("wa-tree-item[selected]");
+  const name = picked?.dataset.name;
+  if (name && name !== state.selected) select(name);
+});
+$("tree").addEventListener("wa-collapse", (ev) => { const n = ev.target.dataset?.name; if (n) state.collapsed.add(n); });
+$("tree").addEventListener("wa-expand", (ev) => { const n = ev.target.dataset?.name; if (n) state.collapsed.delete(n); });
 
 // -- the selected node -------------------------------------------------------------
 
@@ -292,8 +304,6 @@ function select(name) {
 }
 
 document.addEventListener("click", async (ev) => {
-  const row = ev.target.closest(".row");
-  if (row) return select(row.dataset.name);
   const go = ev.target.closest("[data-go]");
   if (go) { ev.preventDefault(); return select(go.dataset.go); }
   const tab = ev.target.closest("[data-tab]");
@@ -337,6 +347,11 @@ $("build").addEventListener("click", async () => {
   catch (e) { state.error = e.message; }
   refresh(true);
 });
+
+// Web Awesome follows the system theme like the rest of the page.
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const applyTheme = () => document.documentElement.classList.toggle("wa-dark", darkQuery.matches);
+applyTheme(); darkQuery.addEventListener("change", applyTheme);
 
 // Files change under the page (your editor, a build): keep reading them.
 refresh(true);

@@ -1,6 +1,6 @@
 [project]
 name = "promptmap-code"
-version = "0.3.6"
+version = "0.3.7"
 description = "pm-code: turn an instruction into a promptmap pipeline of warm-start prompts and coding agents, and build it."
 readme = "README.md"
 requires-python = ">=3.11"

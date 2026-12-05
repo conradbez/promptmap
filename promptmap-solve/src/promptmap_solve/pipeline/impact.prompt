@@ -1,0 +1,11 @@
+{# Converge: the explorations become one line. #}
+{{ config(output_format="json") }}
+{{ ref('context') }}
+
+Explorations of this round's issues and opportunities:
+{{ ref('explore') }}
+
+Weigh them and write ONE line: the impact statement this round should act on
+(what to change, and what it is worth).
+
+Return only JSON: {"statement": "one line", "because": "one sentence on which findings decided it"}

@@ -1,0 +1,10 @@
+{# Single prompt: split the impact statement into workstreams. #}
+{{ config(output_format="json") }}
+{{ ref('context') }}
+
+Impact statement for this round: {{ ref('impact').statement }}
+
+Split it into 3 workstreams that can be worked on independently and together
+deliver the impact.
+
+Return only JSON: {"items": [{"title": "short name", "goal": "one sentence"}]}

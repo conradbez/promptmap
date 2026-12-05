@@ -1,0 +1,12 @@
+{# Diverge: one call per workstream. #}
+{{ config(each="workstreams.items[*]", output_format="json") }}
+{% set ws = ref('workstreams') %}
+{{ ref('context') }}
+
+Impact statement for this round: {{ ref('impact').statement }}
+
+Work this one workstream out as far as you can without more information:
+"{{ ws.title }}": {{ ws.goal }}
+
+Return only JSON:
+{"title": "{{ ws.title }}", "answer": "what you concluded, 2-4 sentences", "next_action": "one concrete step", "blocked_on": "what you would need to know to go further, or empty"}

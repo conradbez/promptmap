@@ -1,0 +1,12 @@
+{# Converge: the workstreams become one answer and its actions. Feeds the next round. #}
+{{ config(output_format="json") }}
+{{ ref('context') }}
+
+Impact statement for this round: {{ ref('impact').statement }}
+
+Workstream results:
+{{ ref('work') }}
+
+Combine them into this round's answer and the actions to take next.
+
+Return only JSON: {"answer": "2-4 sentences", "actions": ["concrete action", "..."]}

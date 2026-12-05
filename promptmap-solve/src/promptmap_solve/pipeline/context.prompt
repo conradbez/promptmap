@@ -1,0 +1,17 @@
+{# The problem and what earlier rounds found. No LLM call: every stage refs this. #}
+{{ config(model_type="template") }}
+Problem:
+{{ promptdata("problem") }}
+{% if promptdata("history") %}
+
+Earlier rounds (oldest first):
+{% for r in promptdata("history") %}
+Round {{ loop.index }}
+- Impact: {{ r.impact }}
+- Answer: {{ r.answer }}
+{% for a in r.actions %}  - action: {{ a }}
+{% endfor %}
+{% for qa in r.answers %}  - human was asked "{{ qa.question }}" and said: {{ qa.answer }}
+{% endfor %}
+{% endfor %}
+{% endif %}

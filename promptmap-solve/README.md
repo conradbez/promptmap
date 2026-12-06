@@ -71,7 +71,7 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 ## The dashboard
 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
-you are the CEO: the problem and the budget per cycle. Pick a cycle and a view:
+you are the CEO: the problem (a multi-line box) and the budget per cycle. Pick a cycle and a view:
 
 - **COO view**: the refined ask and allocation, the workstreams as read-only dot-dash
   bullets (`hs.outline` from hstream-outline): one bullet per manager with its spend,

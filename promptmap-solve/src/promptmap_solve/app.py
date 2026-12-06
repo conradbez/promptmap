@@ -20,7 +20,7 @@ from __future__ import annotations
 import html
 import os
 
-from hstream import component, hs
+from hstream import component, hs, wa
 from hstream.components.components import _post_url
 
 from promptmap_solve.session import Runner, Solver, find, walk
@@ -154,19 +154,6 @@ def card_html(w: dict, title: str | None = None, spent: float | None = None, not
 
 
 @component
-def text_area(self, label: str, default_value: str = "", rows: int = 4, placeholder: str = "",
-              key=None, **kwargs):
-    """A multi-line text box (hstream 0.11 has only single-line text_input); posts on change."""
-    value = "" if kwargs.get("value") is None else str(kwargs["value"])
-    with self.tag("label"):
-        self.text(label)
-        with self.tag("textarea", ("name", "new_value"), ("hx-post", _post_url(key)),
-                      ("hx-trigger", "change"), ("rows", str(rows)), ("placeholder", placeholder or None)):
-            self.text(value)
-    return lambda x: "" if x is None else str(x)
-
-
-@component
 def spend_drill(self, workstreams: list[dict], key=None, **kwargs):
     """Spend cards for one level of the workstream tree; double-click a card to open it."""
     focus = find(workstreams, kwargs.get("value") or "") if kwargs.get("value") not in (None, "", "top") else None
@@ -238,7 +225,7 @@ total = sum(c["spend"]["total"] for c in cycles)
 hs.markdown(f'<div class="ps-head"><h2>pm-solve</h2><small>{esc(solver.model or "")} · {esc(str(solver.root))} · '
             f'{len(cycles)} cycle{"s" if len(cycles) != 1 else ""} · {usd(total)} spent</small></div>')
 
-problem = hs.text_area("CEO: problem", default_value=state["problem"], rows=5,
+problem = wa.textarea("CEO: problem", default_value=state["problem"], rows=5, resize="auto",
                        placeholder="Describe the problem to solve: context, what you have tried, what done looks like…",
                        key="problem")
 with hs.grid():
@@ -274,7 +261,7 @@ if view_cycle is not None:
     with hs.html("section", klass="ps-qs"):
         hs.markdown(f"#### 3 questions for the CEO (cycle {view_cycle + 1})")
         for i, q in enumerate(c.get("questions", [])):
-            answers.append(hs.text_area(q, default_value=given.get(q, ""), rows=3, key=f"a_{view_cycle}_{i}"))
+            answers.append(wa.textarea(q, default_value=given.get(q, ""), rows=2, resize="auto", key=f"a_{view_cycle}_{i}"))
         if view_cycle != len(cycles) - 1:
             hs.markdown("<small>Answers to an earlier cycle count from the next cycle you run.</small>")
 

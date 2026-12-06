@@ -1,12 +1,13 @@
 [project]
 name = "promptmap-solve"
-version = "0.2.3"
+version = "0.2.4"
 description = "pm-solve: work a problem in budgeted cycles: a COO allocates to workstream managers who each run a double diamond, a CFO reports spend; hstream dashboard."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "promptmap>=0.9.13",
-    "hstream>=0.11.0",
+    "hstream[webawesome]>=0.11.0",  # wa.textarea for the CEO boxes
+    "hstream-webawesome>=0.2.0",
     # hs.outline (dot-dash bullets) for the workstream tree; not on PyPI yet.
     "hstream-outline>=0.1.0",
     "click>=8.1",

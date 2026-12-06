@@ -1,0 +1,10 @@
+{# Diamond 1, define (converge): the one problem this workstream will solve. #}
+{{ config(output_format="json") }}
+{{ ref('ws_context') }}
+
+Findings:
+{{ ref('discover') }}
+
+Define: weigh the findings and state the ONE problem your workstream should solve.
+
+Return only JSON: {"problem": "one sentence", "because": "which findings decided it"}

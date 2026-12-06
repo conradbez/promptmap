@@ -1,0 +1,20 @@
+{# The CEO's ask, budget and what earlier cycles found. No LLM call. #}
+{{ config(model_type="template") }}
+The CEO's problem:
+{{ promptdata("problem") }}
+
+This cycle's analysis may spend ${{ "%.4f"|format(promptdata("budget") or 0) }} on LLM calls. That pays for
+the thinking only: it is not a budget for the business, so do not plan around it.
+{% if promptdata("history") %}
+
+Earlier cycles (oldest first):
+{% for r in promptdata("history") %}
+Cycle {{ loop.index }} (spent ${{ "%.4f"|format(r.spent) }})
+- Refined ask: {{ r.ask }}
+- Answer: {{ r.answer }}
+{% for a in r.actions %}  - action: {{ a }}
+{% endfor %}
+{% for qa in r.answers %}  - the CEO was asked "{{ qa.question }}" and said: {{ qa.answer }}
+{% endfor %}
+{% endfor %}
+{% endif %}

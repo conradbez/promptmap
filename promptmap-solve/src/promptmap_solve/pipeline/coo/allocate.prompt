@@ -1,0 +1,14 @@
+{# COO: split the refined ask into workstreams and share the budget between them. #}
+{{ config(output_format="json") }}
+You are the COO.
+{{ ref('cycle_context') }}
+
+Refined ask: {{ ref('refine').ask }}
+Done when: {{ ref('refine').done_when }}
+
+Split the work into 2 to 4 workstreams that can run independently, each led by a
+manager. Give each a share of the budget (shares add up to 1): more to the
+workstreams that matter most or need the most digging.
+
+Return only JSON:
+{"workstreams": [{"title": "short name", "brief": "what this manager must find out or decide", "share": 0.4}]}

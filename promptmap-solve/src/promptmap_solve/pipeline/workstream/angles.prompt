@@ -1,0 +1,9 @@
+{# Diamond 1, discover: which angles to look at the brief from. #}
+{{ config(output_format="json") }}
+{{ ref('ws_context') }}
+
+Discover: list 3 different angles on your brief worth investigating (users,
+numbers, constraints, causes, competitors...). Different angles, not three
+versions of one.
+
+Return only JSON: {"items": [{"angle": "short name", "question": "what to find out"}]}

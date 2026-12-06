@@ -1,10 +1,18 @@
 """
 The pm-solve dashboard: an hstream script (``pm-solve --ui`` serves it).
 
+You are the CEO: set the problem and the budget per cycle, run a cycle, answer
+the COO's three questions.  Two views of the selected cycle:
+
+- **COO**: the refined ask and allocation, each workstream's double diamond
+  (discover, define, develop, deliver) with its sub-workstreams, and the answer.
+- **CFO**: budget against spend, per workstream; double-click a workstream to
+  see the breakdown of its own run and its sub-workstreams.
+
 Reads and writes the project in ``$PM_SOLVE_ROOT`` through :class:`Solver`, so
 ``solve.json`` and ``map/`` stay the source of truth.  Each interaction reruns
-this script top to bottom; a round runs in a background thread
-(:class:`Runner`) and the page reloads every 3 s until it is done.
+this script; a cycle runs in a background thread (:class:`Runner`) and the page
+reloads every 3 s until it is done.
 """
 
 from __future__ import annotations
@@ -12,115 +20,238 @@ from __future__ import annotations
 import html
 import os
 
-from hstream import hs
+from hstream import component, hs
+from hstream.components.components import _post_url
 
-from promptmap_solve.session import STAGES, Runner, Solver
+from promptmap_solve.session import Runner, Solver, find, walk
 
-solver = Solver(os.environ.get("PM_SOLVE_ROOT", "."))
-model = os.environ.get("PM_SOLVE_MODEL", "")
+solver = Solver(os.environ.get("PM_SOLVE_ROOT", "."), model=os.environ.get("PM_SOLVE_MODEL") or None)
 runner = Runner.for_root(solver.root)
+esc = html.escape
+
+
+def usd(x: float) -> str:
+    return f"${x:,.4f}" if abs(x) < 1 else f"${x:,.2f}"
+
 
 hs.page_asset("""<style>
 main.container, .container { max-width: 1500px; }
 body { padding: 1rem 2rem; }
-.ps-col p { font-size: .9rem; }
 .ps-head { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; }
-.ps-flow { display:grid; grid-template-columns: repeat(4, 1fr); gap: .75rem; margin: 1rem 0; }
-.ps-col { border: 1px solid var(--pico-muted-border-color); border-radius: 10px; padding: .75rem 1rem;
-          background: var(--pico-card-background-color); max-height: 460px; overflow-y: auto; }
-.ps-col h4 { margin: 0 0 .25rem; font-size: .95rem; }
-.ps-tag { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--pico-muted-color); }
-.ps-col ol { padding-left: 1.1rem; margin: .5rem 0 0; } .ps-col li { margin-bottom: .5rem; font-size: .9rem; }
-.ps-col small { color: var(--pico-muted-color); display:block; }
-.ps-big { font-size: 1rem; font-weight: 600; margin-top: .5rem; }
-.ps-pill { font-size:.7rem; padding: .05rem .4rem; border-radius: 999px; background: var(--pico-muted-border-color); }
-.ps-pill.large { background:#f6c177; color:#000 } .ps-pill.medium { background:#e9e4b8; color:#000 }
-.ps-qs { border: 2px solid var(--pico-primary); border-radius: 10px; padding: 1rem; }
-.ps-empty { color: var(--pico-muted-color); font-style: italic; }
+.ps-row { display:grid; grid-template-columns: 1fr 2.4fr 1fr; gap:.75rem; margin: 1rem 0; align-items:start; }
+.ps-col { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem;
+          background: var(--pico-card-background-color); }
+.ps-col h4 { margin:0 0 .25rem; font-size:.95rem; }
+.ps-tag { font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color:var(--pico-muted-color); }
+.ps-col p, .ps-col li { font-size:.88rem; } .ps-col ol, .ps-col ul { padding-left:1.1rem; margin:.4rem 0 0; }
+.ps-col small, .ps-card small { color:var(--pico-muted-color); }
+.ps-big { font-size:1rem; font-weight:600; margin:.4rem 0; }
+.ps-ws { border:1px solid var(--pico-muted-border-color); border-radius:8px; padding:.6rem .8rem; margin:.5rem 0; }
+.ps-ws .ps-ws { margin-left:1rem; background: var(--pico-background-color); }
+.ps-ws-head { display:flex; justify-content:space-between; gap:.5rem; font-weight:600; font-size:.92rem; }
+.ps-dd { display:grid; grid-template-columns: repeat(4, 1fr); gap:.4rem; margin-top:.4rem; }
+.ps-dd > div { font-size:.8rem; border-left:3px solid var(--pico-muted-border-color); padding-left:.4rem; }
+.ps-dd b { display:block; font-size:.66rem; text-transform:uppercase; letter-spacing:.05em; color:var(--pico-muted-color); }
+.ps-pill { font-size:.7rem; padding:.05rem .45rem; border-radius:999px; background:var(--pico-muted-border-color);
+           font-weight:400; white-space:nowrap; align-self:flex-start; line-height:1.5; }
+.ps-pill.over { background:#eb6f92; color:#fff } .ps-pill.ok { background:#9ccfd8; color:#000 }
+.ps-qs { border:2px solid var(--pico-primary); border-radius:10px; padding:1rem; }
+.ps-tiles { display:grid; grid-template-columns: repeat(4, 1fr); gap:.75rem; margin:1rem 0; }
+.ps-tile { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem; }
+.ps-tile b { display:block; font-size:1.4rem; } .ps-tile span { font-size:.75rem; color:var(--pico-muted-color); }
+.ps-cards { display:grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap:.75rem; }
+.ps-card { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem; cursor:zoom-in;
+           user-select:none; } .ps-card:hover { border-color: var(--pico-primary); }
+.ps-card.leaf { cursor:default; } .ps-card.leaf:hover { border-color: var(--pico-muted-border-color); }
+.ps-card.self { border-style:dashed; }
+.ps-bar { height:8px; border-radius:4px; background:var(--pico-muted-border-color); overflow:hidden; margin:.4rem 0; }
+.ps-bar i { display:block; height:100%; background:var(--pico-primary); } .ps-bar i.over { background:#eb6f92; }
+.ps-crumbs { font-size:.9rem; margin:.5rem 0; } .ps-crumbs a { cursor:pointer; }
+.ps-empty { color:var(--pico-muted-color); font-style:italic; }
 </style>""")
-
-esc = html.escape
-
-
-def column(tag: str, title: str, body: str) -> str:
-    return f'<div class="ps-col"><div class="ps-tag">{tag}</div><h4>{title}</h4>{body}</div>'
 
 
 def items(rows: list[str]) -> str:
     return "<ol>" + "".join(f"<li>{r}</li>" for r in rows) + "</ol>" if rows else '<p class="ps-empty">none</p>'
 
 
-def render_round(r: dict) -> None:
-    explore = {e.get("title"): e for e in r.get("explore") or [] if isinstance(e, dict)}
-    issues = []
-    for it in (r.get("issues") or {}).get("items", []):
-        e = explore.get(it.get("title"), {})
-        pill = f' <span class="ps-pill {esc(e.get("impact", ""))}">{esc(e.get("impact", ""))}</span>' if e else ""
-        detail = esc(e.get("finding") or it.get("why", ""))
-        issues.append(f"<b>{esc(it.get('title', ''))}</b>{pill}<small>{detail}</small>")
-    impact = r.get("impact") or {}
-    work = [f"<b>{esc(w.get('title', ''))}</b><small>{esc(w.get('answer', ''))}</small>"
-            f"<small>→ {esc(w.get('next_action', ''))}</small>"
-            for w in r.get("work") or [] if isinstance(w, dict)]
-    action = r.get("action") or {}
-    hs.markdown('<div class="ps-flow">'
-                + column("diverge → converge", "Issues & opportunities", items(issues))
-                + column("answer", "Impact statement",
-                         f'<div class="ps-big">{esc(impact.get("statement", ""))}</div>'
-                         f'<small>{esc(impact.get("because", ""))}</small>')
-                + column("single → diverge", "Workstreams", items(work))
-                + column("converge → loops back", "Answer / action",
-                         f'<p>{esc(action.get("answer", ""))}</p>'
-                         + items([esc(a) for a in action.get("actions", [])]))
-                + "</div>")
+def over(spent: float, budget: float) -> bool:
+    return spent > budget * 1.0001
 
 
-# -- header -----------------------------------------------------------------------------------
+# -- COO view -----------------------------------------------------------------------------------
+
+
+def ws_html(w: dict) -> str:
+    """One workstream's double diamond, with its sub-workstreams inside it."""
+    spent = w.get("total_spent", 0.0)
+    head = (f'<div class="ps-ws-head"><span>{esc(w["path"])} · {esc(w["title"])}</span>'
+            f'<span class="ps-pill {"over" if over(spent, w["budget"]) else "ok"}">'
+            f'{usd(spent)} / {usd(w["budget"])}</span></div>')
+    if w["status"] != "done":
+        return (f'<div class="ps-ws">{head}<small>{esc(w["status"])}: '
+                f'{esc(w.get("error") or w.get("brief", ""))}</small></div>')
+    angles = ", ".join(esc(d.get("angle", "")) for d in w.get("discover") or [] if isinstance(d, dict))
+    options = ", ".join(f'{esc(d.get("option", ""))} ({esc(d.get("payoff", ""))})'
+                        for d in w.get("develop") or [] if isinstance(d, dict))
+    deliver, define = w.get("deliver") or {}, w.get("define") or {}
+    body = (f'<small>{esc(w["brief"])}</small><div class="ps-dd">'
+            f'<div><b>Discover</b>{angles}</div>'
+            f'<div><b>Define</b>{esc(define.get("problem", ""))}</div>'
+            f'<div><b>Develop</b>{options}</div>'
+            f'<div><b>Deliver</b>{esc(deliver.get("answer", ""))}<br>→ {esc(deliver.get("next_action", ""))}</div>'
+            "</div>")
+    kids = "".join(ws_html(k) for k in w.get("children") or [])
+    if w.get("unfunded"):
+        kids += f'<small>Asked for but not funded: {esc(", ".join(w["unfunded"]))}</small>'
+    return f'<div class="ps-ws">{head}{body}{kids}</div>'
+
+
+def coo_view(c: dict) -> None:
+    coo, summary = c["coo"], c["summary"]
+    alloc = [f'{esc(a["title"])} <small>{usd(a["budget"])}</small>' for a in coo.get("allocated", [])]
+    left = (f'<div class="ps-col"><div class="ps-tag">COO · refine & allocate</div><h4>Refined ask</h4>'
+            f'<div class="ps-big">{esc(coo.get("ask", ""))}</div>'
+            f'<small>Done when: {esc(coo.get("done_when", ""))}</small>'
+            f'<p><b>Budget {usd(c["budget"])}</b>, allocated to:</p>{items(alloc)}</div>')
+    middle = ('<div class="ps-col"><div class="ps-tag">managers · a double diamond each</div><h4>Workstreams</h4>'
+              + "".join(ws_html(w) for w in c["workstreams"]) + "</div>")
+    right = (f'<div class="ps-col"><div class="ps-tag">COO · converge</div><h4>Answer / action</h4>'
+             f'<p>{esc(summary.get("answer", ""))}</p>{items([esc(a) for a in summary.get("actions", [])])}</div>')
+    hs.markdown(f'<div class="ps-row">{left}{middle}{right}</div>')
+
+
+# -- CFO view -----------------------------------------------------------------------------------
+
+
+def card_html(w: dict, title: str | None = None, spent: float | None = None, note: str = "") -> str:
+    spent = w.get("total_spent", 0.0) if spent is None else spent
+    budget = w["budget"]
+    pct = min(spent / budget * 100, 100) if budget else 100
+    return (f'<div class="ps-ws-head"><span>{esc(title or w["path"] + " · " + w["title"])}</span>'
+            f'<span class="ps-pill">{esc(w["status"])}</span></div>'
+            f'<div class="ps-bar"><i class="{"over" if over(spent, budget) else ""}" style="width:{pct:.0f}%"></i></div>'
+            f'<b>{usd(spent)}</b> <small>of {usd(budget)} allocated</small><br><small>{note}</small>')
+
+
+@component
+def spend_drill(self, workstreams: list[dict], key=None, **kwargs):
+    """Spend cards for one level of the workstream tree; double-click a card to open it."""
+    focus = find(workstreams, kwargs.get("value") or "") if kwargs.get("value") not in (None, "", "top") else None
+    crumbs = [("top", "All workstreams")]
+    if focus:
+        parts = focus["path"].split(".")
+        for i in range(1, len(parts) + 1):
+            w = find(workstreams, ".".join(parts[:i]))
+            crumbs.append((w["path"], f'{w["path"]} {w["title"]}'))
+    with self.tag("div", ("class", "ps-crumbs")):
+        for i, (path, label) in enumerate(crumbs):
+            if i:
+                self.text(" › ")
+            if i < len(crumbs) - 1:
+                with self.tag("a", ("hx-post", _post_url(key, path))):
+                    self.text(label)
+            else:
+                with self.tag("b"):
+                    self.text(label)
+    cards: list[tuple[str | None, str, str]] = []  # (path to open or None, html, css class)
+    if focus:
+        cards.append((None, card_html(focus, f'{focus["title"]}: own double diamond', focus.get("spent", 0.0),
+                                      f'the manager\'s {len(focus.get("discover") or [])} angles and '
+                                      f'{len(focus.get("develop") or [])} options'), "leaf self"))
+    for w in (focus["children"] if focus else workstreams):
+        subs = w.get("children") or []
+        note = (f'own {usd(w.get("spent", 0.0))} + {len(subs)} sub-workstream{"s" if len(subs) != 1 else ""} '
+                f'{usd(w.get("total_spent", 0.0) - w.get("spent", 0.0))}') if subs else "no sub-workstreams"
+        if w.get("unfunded"):
+            note += f' · {len(w["unfunded"])} asked for, not funded'
+        cards.append((w["path"] if subs else None, card_html(w, note=note), "" if subs else "leaf"))
+    with self.tag("div", ("class", "ps-cards")):
+        for path, body, css in cards:
+            attrs = [("class", f"ps-card {css}".strip())]
+            if path:
+                attrs += [("hx-post", _post_url(key, path)), ("hx-trigger", "dblclick"),
+                          ("title", "Double-click for the breakdown")]
+            with self.tag("div", *attrs):
+                self.asis(body)
+    return lambda value: "" if value in (None, "", "top") else value
+
+
+def cfo_view(c: dict, index: int, cycles: list[dict]) -> None:
+    spend = c["spend"]
+    left = c["budget"] - spend["total"]
+    hs.markdown('<div class="ps-tiles">'
+                f'<div class="ps-tile"><span>CEO budget</span><b>{usd(c["budget"])}</b></div>'
+                f'<div class="ps-tile"><span>Spent</span><b>{usd(spend["total"])}</b></div>'
+                f'<div class="ps-tile"><span>{"Left" if left >= 0 else "Over budget"}</span><b>{usd(abs(left))}</b></div>'
+                f'<div class="ps-tile"><span>COO (refine, allocate, report)</span><b>{usd(spend["coo"])}</b></div>'
+                "</div>")
+    if spend.get("unpriced_calls"):
+        hs.markdown(f'<article><b>{spend["unpriced_calls"]} LLM calls had no known price</b> and count as $0: '
+                    "LiteLLM's price table does not list this model and the provider reported no cost.</article>")
+    hs.spend_drill(c["workstreams"], key=f"cfo_{index}")
+    hs.markdown("<small>Double-click a workstream with sub-workstreams to see its breakdown.</small>")
+    rows = "".join(f"<tr><td>Cycle {i + 1}</td><td>{usd(k['budget'])}</td><td>{usd(k['spend']['total'])}</td>"
+                   f"<td>{usd(k['spend']['coo'])}</td><td>{len(list(walk(k['workstreams'])))}</td></tr>"
+                   for i, k in enumerate(cycles))
+    hs.markdown("<h4>Spend by cycle</h4><table><thead><tr><th>Cycle</th><th>Budget</th><th>Spent</th>"
+                f"<th>COO</th><th>Workstreams run</th></tr></thead><tbody>{rows}</tbody></table>")
+
+
+# -- page ---------------------------------------------------------------------------------------
 
 state = solver.load()
-rounds = state["rounds"]
-hs.markdown(f'<div class="ps-head"><h2>pm-solve</h2><small>{esc(model)} · {esc(str(solver.root))} · '
-            f'{len(rounds)} round{"s" if len(rounds) != 1 else ""}</small></div>')
+cycles = state["cycles"]
+total = sum(c["spend"]["total"] for c in cycles)
+hs.markdown(f'<div class="ps-head"><h2>pm-solve</h2><small>{esc(solver.model or "")} · {esc(str(solver.root))} · '
+            f'{len(cycles)} cycle{"s" if len(cycles) != 1 else ""} · {usd(total)} spent</small></div>')
 
-problem = hs.text_input("Problem", default_value=state["problem"],
-                        placeholder="Describe the problem to solve…", key="problem")
+with hs.grid():
+    problem = hs.text_input("CEO: problem", default_value=state["problem"],
+                            placeholder="Describe the problem to solve…", key="problem")
+    budget = hs.number_input("CEO: budget per cycle (USD)", default_value=state["budget"], key="budget")
 if problem.strip() != state["problem"]:
     solver.set_problem(problem)
-    state = solver.load()
+try:
+    if budget and float(budget) > 0 and float(budget) != state["budget"]:
+        solver.set_budget(float(budget))
+except (TypeError, ValueError):
+    pass
 
 status = hs.placeholder()
 
-# -- the current round ------------------------------------------------------------------------
-
-if not rounds:
-    hs.markdown('<p class="ps-empty">No rounds yet. Write the problem, then run the first round.</p>')
-    view = None
+view_cycle = None
+if not cycles:
+    hs.markdown('<p class="ps-empty">No cycles yet. Write the problem, set a budget, then run the first cycle.</p>')
 else:
-    labels = [f"Round {i + 1}" for i in range(len(rounds))]
-    pick = hs.select_box(labels, default_value=labels[-1], title="Round", key=f"round_{len(rounds)}")
-    view = labels.index(pick)
-    render_round(rounds[view])
-
-# -- three questions for the human ------------------------------------------------------------
+    labels = [f"Cycle {i + 1}" for i in range(len(cycles))]
+    with hs.grid():
+        pick = hs.select_box(labels, default_value=labels[-1], title="Cycle", key=f"cycle_{len(cycles)}")
+        view = hs.select_box(["COO view", "CFO view"], default_value="COO view", title="View", key="view")
+    view_cycle = labels.index(pick)
+    if view == "CFO view":
+        cfo_view(cycles[view_cycle], view_cycle, cycles)
+    else:
+        coo_view(cycles[view_cycle])
 
 answers: list[str] = []
-if view is not None:
-    r = rounds[view]
-    given = {a["question"]: a["answer"] for a in r.get("answers", [])}
+if view_cycle is not None:
+    c = cycles[view_cycle]
+    given = {a["question"]: a["answer"] for a in c.get("answers", [])}
     with hs.html("section", klass="ps-qs"):
-        hs.markdown(f"#### 3 questions for you (round {view + 1})")
-        for i, q in enumerate(r.get("questions", [])):
-            answers.append(hs.text_input(q, default_value=given.get(q, ""), key=f"a_{view}_{i}"))
-        latest = view == len(rounds) - 1
-        if not latest:
-            hs.markdown("<small>Answers to an earlier round count from the next round you run.</small>")
+        hs.markdown(f"#### 3 questions for the CEO (cycle {view_cycle + 1})")
+        for i, q in enumerate(c.get("questions", [])):
+            answers.append(hs.text_input(q, default_value=given.get(q, ""), key=f"a_{view_cycle}_{i}"))
+        if view_cycle != len(cycles) - 1:
+            hs.markdown("<small>Answers to an earlier cycle count from the next cycle you run.</small>")
+
 
 def show_progress() -> None:
-    """While a round runs: which stages are done, and reload in 3 s to look again."""
-    steps = " · ".join(f"<b>{st}</b> ✓" if st in runner.done else
-                       (f"<b>{st}…</b>" if st == runner.stage else f"<span class='ps-empty'>{st}</span>")
-                       for st in STAGES)
-    status.markdown(f"<article>Running round {len(rounds) + 1}: {steps}</article>"
+    """While a cycle runs: who is doing what, and reload in 3 s to look again."""
+    busy = "".join(f"<li><b>{esc(who)}</b>: {esc(what)}</li>" for who, what in list(runner.active.items()))
+    done = sum(1 for _, what in list(runner.log) if what.startswith("done"))
+    status.markdown(f"<article>Running cycle {len(cycles) + 1} · {done} finished"
+                    f"<ul>{busy or '<li>starting…</li>'}</ul></article>"
                     "<script>setTimeout(() => location.reload(), 3000)</script>")
 
 
@@ -128,14 +259,14 @@ if runner.running:
     show_progress()
 else:
     if runner.error:
-        status.markdown(f"<article><b>Last round failed:</b> {esc(runner.error)}</article>")
-    label = "Save answers & run next round" if rounds else "Run first round"
+        status.markdown(f"<article><b>Last cycle failed:</b> {esc(runner.error)}</article>")
+    label = "Save answers & run next cycle" if cycles else "Run first cycle"
     if hs.button(label, full_width=True, key="run"):
-        if view is not None:
-            solver.answer(view, answers)
+        if view_cycle is not None:
+            solver.answer(view_cycle, answers)
         if not solver.problem:
             status.markdown("<article>Write the problem first.</article>")
         elif runner.start(solver):
             show_progress()
-    elif view is not None and any(answers):
-        solver.answer(view, answers)
+    elif view_cycle is not None and any(answers):
+        solver.answer(view_cycle, answers)

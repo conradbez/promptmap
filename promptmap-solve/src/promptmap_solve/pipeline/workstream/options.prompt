@@ -1,0 +1,9 @@
+{# Diamond 2, develop: candidate solutions to the defined problem. #}
+{{ config(output_format="json") }}
+{{ ref('ws_context') }}
+
+Defined problem: {{ ref('define').problem }}
+
+Develop: list 3 different ways to solve it.
+
+Return only JSON: {"items": [{"option": "short name", "idea": "one sentence"}]}

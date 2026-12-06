@@ -1,0 +1,18 @@
+{# One workstream manager's brief. No LLM call. #}
+{{ config(model_type="template") }}
+{% set ws = promptdata("workstream") %}
+You are the manager of workstream "{{ ws.title }}" ({{ ws.path }}).
+The CEO's problem: {{ promptdata("problem") }}
+The COO's refined ask for this cycle: {{ promptdata("ask") }}
+{% if ws.parent %}You report to the manager of "{{ ws.parent }}", who delegated this to you.
+{% endif %}
+Your brief: {{ ws.brief }}
+Your analysis budget: ${{ "%.4f"|format(ws.budget) }} of LLM calls (for your thinking and any
+sub-workstreams you fund; not a budget for the business, so leave it out of your answer).
+{% if promptdata("history") %}
+
+What earlier cycles concluded:
+{% for r in promptdata("history") %}- {{ r.answer }}
+{% for qa in r.answers %}  - CEO said ("{{ qa.question }}"): {{ qa.answer }}
+{% endfor %}{% endfor %}
+{% endif %}

@@ -1,14 +1,15 @@
 """
-``pm-solve`` — work a problem in rounds: diverge, converge, ask the human.
+``pm-solve`` — work a problem in cycles: the CEO (you) sets a budget, the COO allocates it
+to workstream managers who each run a double diamond, the CFO reports the spend.
 
 ::
 
-    pm-solve "customers churn after a month" -m openai/gpt-5-mini   # set the problem, run a round
-    pm-solve                                                        # run the next round
+    pm-solve "customers churn after a month" -m openai/gpt-5-mini -b 0.10   # problem + budget, one cycle
+    pm-solve                                                                 # the next cycle
     pm-solve --ui                                                   # the hstream dashboard
 
 The project is the current directory (``--root``): prompts in ``map/``,
-rounds in ``solve.json``, runs in ``.promptmap/`` (``promptmap docs`` shows them).
+cycles in ``solve.json``, runs in ``.promptmap/`` (``promptmap docs`` shows them).
 """
 
 from __future__ import annotations
@@ -71,16 +72,18 @@ def serve(root: Path, model: str, port: int, open_browser: bool) -> None:
 @click.argument("problem", required=False)
 @click.option("--model", "-m", default=None, metavar="PROVIDER/MODEL",
               help="LiteLLM model, written to settings.yml when the project has none.")
+@click.option("--budget", "-b", default=None, type=float, metavar="USD",
+              help="The CEO's budget per cycle in USD (kept for later cycles; default 0.10).")
 @click.option("--root", default=".", type=click.Path(file_okay=False), help="Project folder.")
 @click.option("--map-dir", default="map", show_default=True)
-@click.option("--ui", is_flag=True, help="Open the dashboard instead of running a round here.")
+@click.option("--ui", is_flag=True, help="Open the dashboard instead of running a cycle here.")
 @click.option("--port", default=8000, show_default=True, type=int)
 @click.option("--no-browser", is_flag=True, help="With --ui: do not open a browser.")
-def main(problem, model, root, map_dir, ui, port, no_browser):
-    """Set PROBLEM (if given) and run one round; with --ui, open the dashboard."""
+def main(problem, model, budget, root, map_dir, ui, port, no_browser):
+    """Set PROBLEM (if given) and run one cycle; with --ui, open the dashboard."""
     from dotenv import load_dotenv
 
-    from promptmap_solve.session import RoundError, Solver
+    from promptmap_solve.session import RoundError, Solver, walk
 
     root_path = Path(root).resolve()
     root_path.mkdir(parents=True, exist_ok=True)
@@ -90,31 +93,40 @@ def main(problem, model, root, map_dir, ui, port, no_browser):
         raise click.ClickException("no model. Pass --model openai/gpt-5-mini (any LiteLLM model) "
                                    "or add settings.yml.")
     ensure_settings(root_path, map_dir, model_name)
-    solver = Solver(root_path, map_dir)
+    solver = Solver(root_path, map_dir, model=model_name)
     for path in solver.ensure_pipeline():
         click.echo(f"wrote {path}")
     if problem:
         solver.set_problem(problem)
+    if budget is not None:
+        solver.set_budget(budget)
     if ui:
         serve(root_path, model_name, port, not no_browser)
         return
     if not solver.problem:
         raise click.ClickException('no problem yet: pm-solve "describe the problem"')
-    for i, r in enumerate(solver.rounds):
-        if not r.get("answers") and r.get("questions") and i == len(solver.rounds) - 1 and sys.stdin.isatty():
-            click.echo(f"Round {i + 1} asked (Enter to skip):")
-            solver.answer(i, [click.prompt(f"  {q}", default="", show_default=False) for q in r["questions"]])
-    click.echo(f"round {len(solver.rounds) + 1} · {model_name}")
+    cycles = solver.cycles
+    if cycles and not cycles[-1].get("answers") and cycles[-1].get("questions") and sys.stdin.isatty():
+        click.echo(f"Cycle {len(cycles)} asked the CEO (Enter to skip):")
+        solver.answer(len(cycles) - 1, [click.prompt(f"  {q}", default="", show_default=False)
+                                        for q in cycles[-1]["questions"]])
+    click.echo(f"cycle {len(cycles) + 1} · budget ${solver.budget:.4f} · {model_name}")
     try:
-        r = solver.run_round(on_stage=lambda ev, name: ev == "start" and click.echo(f"  {name}…"))
+        c = solver.run_cycle(on_event=lambda who, what: click.echo(f"  {who}: {what}"))
     except RoundError as exc:
         raise click.ClickException(str(exc)) from None
-    click.echo(f"\nImpact: {r['impact'].get('statement', '')}")
-    for w in r.get("work") or []:
-        click.echo(f"  - {w.get('title')}: {w.get('next_action')}")
-    click.echo(f"Answer: {r['action'].get('answer', '')}")
-    click.echo("\n3 questions for you (answered when you next run pm-solve, or in --ui):")
-    for q in r["questions"]:
+    click.echo(f"\nRefined ask: {c['coo'].get('ask', '')}")
+    click.echo("Workstreams (spent / allocated):")
+    for w in walk(c["workstreams"]):
+        indent = "  " * w["depth"]
+        click.echo(f"{indent}{w['path']} {w['title']}: ${w['total_spent']:.4f} / ${w['budget']:.4f} "
+                   f"[{w['status']}] {(w.get('deliver') or {}).get('next_action', '')}")
+    click.echo(f"Answer: {c['summary'].get('answer', '')}")
+    s = c["spend"]
+    click.echo(f"CFO: spent ${s['total']:.4f} of ${c['budget']:.4f} (COO ${s['coo']:.4f}, "
+               f"workstreams ${s['workstreams']:.4f})")
+    click.echo("\n3 questions for the CEO (answered when you next run pm-solve, or in --ui):")
+    for q in c["questions"]:
         click.echo(f"  ? {q}")
 
 

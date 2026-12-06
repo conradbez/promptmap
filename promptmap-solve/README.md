@@ -1,47 +1,92 @@
 # promptmap-solve (`pm-solve`)
 
-Work a problem in rounds. Each round is a fixed [promptmap](https://pypi.org/project/promptmap/)
-pipeline that spreads out over several prompts and then narrows to one answer (diverge, then converge),
-and ends with three questions for you. Your answers and the round's actions feed the next round.
+Work a problem in cycles, run like a small company of LLM prompts on a budget.
+
+- **You are the CEO.** You state the problem, set the budget for each cycle (USD of LLM
+  spend), and answer three questions after each cycle.
+- **The COO** refines your ask, splits it into 2 to 4 workstreams and shares the budget
+  between them. At the end of the cycle it combines their results into the answer, the
+  actions and the three questions for you.
+- **Each workstream is a manager** who runs their own double diamond on their brief, and
+  can hand what is left of their budget to sub-workstreams. Each sub-workstream runs
+  the same double diamond.
+- **The CFO** reports the spend back to you: what each workstream spent against what it
+  was given, and how that splits between its own work and its sub-workstreams.
 
 ```bash
 pip install promptmap-solve
-pm-solve "our B2B SaaS loses 40% of new customers in month one" -m openai/gpt-5-mini   # one round
-pm-solve          # the next round (asks the last round's questions first)
+pm-solve "our B2B SaaS loses 40% of new customers in month one" -m openrouter/deepseek/deepseek-v4.1-flash-1017 -b 0.05
+pm-solve          # the next cycle (asks the last cycle's questions first)
 pm-solve --ui     # the dashboard: http://127.0.0.1:8000
 ```
 
-## One round
+## Where it came from
+
+The first sketch: a loop that diverges and converges twice, with three questions
+for the human at the bottom.
+
+![The original sketch: diverge/converge to an impact statement, a single prompt to workstreams, diverge/converge to an answer that loops back, and 3 questions for the human](docs/original-sketch.png)
+
+pm-solve 0.2 keeps that loop and gives each workstream its own double diamond:
 
 ```
-            ┌──────────── answer / action loops back as context ─────────────┐
-            ▼                                                                │
- issues ─► explore (one call per issue) ─► impact ─► workstreams ─► work (one call per workstream) ─► action
- diverge                                   converge  single          diverge                          converge
-            └──────────── every stage ─► questions: 3 questions for the human ┘
+CEO: problem + budget ──► COO: refine ─► allocate ──┬─► manager 1: double diamond ─┬─► sub-workstream 1.1 …
+                                                     ├─► manager 2: double diamond   └─► sub-workstream 1.2 …
+                                                     └─► manager 3: double diamond
+                          COO: report (answer, actions, 3 questions) ◄── every manager's delivery
+CEO answers ──► next cycle                CFO: spend per workstream ◄── every LLM call, metered
 ```
 
-| Stage | File | Output |
+One manager's double diamond (`map/workstream/`):
+
+```
+angles ─► discover (one call per angle) ─► define ─► options ─► develop (one call per option) ─► deliver
+└────────── diamond 1: the problem ─────────────┘    └────────── diamond 2: the solution ───────────┘
+```
+
+| File | Who | Output |
 | --- | --- | --- |
-| context | `map/context.prompt` (template, no LLM call) | problem + earlier rounds and your answers |
-| issues | `map/issues.prompt` | 3 to 5 potential issues and opportunities |
-| explore | `map/explore.prompt` (`each=`) | finding, impact and confidence per issue |
-| impact | `map/impact.prompt` | one-line impact statement |
-| workstreams | `map/workstreams.prompt` | 3 workstreams |
-| work | `map/work.prompt` (`each=`) | answer and next action per workstream |
-| action | `map/action.prompt` | the round's answer and actions |
-| questions | `map/questions.prompt` | 3 questions for you |
+| `map/coo/cycle_context.prompt` | (template, no LLM call) | problem, budget, earlier cycles and your answers |
+| `map/coo/refine.prompt` | COO | refined ask, "done when", assumptions |
+| `map/coo/allocate.prompt` | COO | 2 to 4 workstreams with budget shares |
+| `map/workstream/ws_context.prompt` | (template) | the manager's brief and budget |
+| `map/workstream/angles.prompt`, `discover.prompt` | manager | 3 angles, then one finding per angle |
+| `map/workstream/define.prompt` | manager | the one problem to solve |
+| `map/workstream/options.prompt`, `develop.prompt` | manager | 3 options, then a plan per option |
+| `map/workstream/deliver.prompt` | manager | answer, next action, sub-workstreams to fund |
+| `map/coo/summary.prompt` | COO | the cycle's answer, actions, 3 questions |
 
-The prompts are copied into `map/` on first run and never overwritten, so edit them freely.
-Rounds and your answers are kept in `solve.json`; every run is in `.promptmap/`
-(`promptmap docs` shows the rendered prompts and outputs).
+## Budget rules
+
+- The COO keeps back about what its own allocation cost, to pay for its report, and shares
+  the rest by the shares it chose.
+- A manager runs their double diamond first. Whatever is left can fund the sub-workstreams
+  the manager asked for. It funds only as many as it can pay for, at about what the manager's
+  own run cost, biggest share first. The rest are listed as "not funded".
+- Sub-workstreams cannot delegate further (`MAX_DEPTH = 2`).
+- Spend is measured, not estimated: every call goes through a meter priced with LiteLLM's
+  cost table. Prompt-cache hits cost nothing. A workstream can overspend its allocation by
+  up to one run, and the CFO view shows that in red.
 
 ## The dashboard
 
-`pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app: the problem,
-the four stages of the selected round side by side, and the three questions with answer
-boxes. "Save answers & run next round" starts the round in the background; the page shows
-which stage is running and reloads when the round is done.
+`pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
+you are the CEO: the problem and the budget per cycle. Pick a cycle and a view:
 
-Model: `--model` (any LiteLLM name, written to `settings.yml`), or the project's `settings.yml`,
-or `PM_SOLVE_MODEL`. Keys come from the environment or `.env`.
+- **COO view**: the refined ask and allocation, every workstream's double diamond
+  (discover, define, develop, deliver) with its sub-workstreams nested inside it, and
+  the answer and actions.
+- **CFO view**: budget, spend, what is left (or over), and what the COO spent; a card per
+  workstream with spend against allocation. Double-click a workstream to see its
+  breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.
+
+Below the views are the three questions for the CEO. "Save answers & run next cycle"
+starts the cycle in the background. The page shows who is working on what and reloads
+when the cycle is done.
+
+Cycles and your answers are kept in `solve.json`, and every run is in `.promptmap/`
+(`promptmap docs` shows the rendered prompts and outputs). The prompts are copied into
+`map/` on first run and never overwritten, so edit them freely.
+
+Model: `--model` (any LiteLLM name, written to `settings.yml`), or the project's
+`settings.yml`, or `PM_SOLVE_MODEL`. Keys come from the environment or `.env`.

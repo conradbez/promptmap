@@ -1,0 +1,12 @@
+{# Diamond 2, develop (diverge): one call per option. #}
+{{ config(each="options.items[*]", output_format="json") }}
+{% set o = ref('options') %}
+{{ ref('ws_context') }}
+
+Defined problem: {{ ref('define').problem }}
+
+Work out this option: "{{ o.option }}": {{ o.idea }}
+What would it take, what would it achieve, and what could go wrong?
+
+Return only JSON:
+{"option": "{{ o.option }}", "plan": "2-3 sentences", "payoff": "low" | "medium" | "high", "risk": "one sentence"}

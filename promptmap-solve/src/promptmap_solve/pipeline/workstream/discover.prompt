@@ -1,0 +1,10 @@
+{# Diamond 1, discover (diverge): one call per angle. #}
+{{ config(each="angles.items[*]", output_format="json") }}
+{% set a = ref('angles') %}
+{{ ref('ws_context') }}
+
+Investigate one angle: "{{ a.angle }}": {{ a.question }}
+Give evidence or reasoning, and mark guesses as guesses.
+
+Return only JSON:
+{"angle": "{{ a.angle }}", "finding": "2-3 sentences", "confidence": "low" | "medium" | "high"}

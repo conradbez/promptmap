@@ -1,7 +1,7 @@
 [project]
 name = "promptmap-solve"
-version = "0.1.0"
-description = "pm-solve: a problem-solving loop (diverge, converge, ask the human) as a promptmap pipeline, with an hstream dashboard."
+version = "0.2.0"
+description = "pm-solve: work a problem in budgeted cycles: a COO allocates to workstream managers who each run a double diamond, a CFO reports spend; hstream dashboard."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

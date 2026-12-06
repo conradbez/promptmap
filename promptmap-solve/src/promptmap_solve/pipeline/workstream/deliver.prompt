@@ -1,0 +1,22 @@
+{# Diamond 2, deliver (converge): the answer, and work to delegate if the budget allows. #}
+{{ config(output_format="json") }}
+{% set ws = promptdata("workstream") %}
+{{ ref('ws_context') }}
+
+Defined problem: {{ ref('define').problem }}
+
+Options worked out:
+{{ ref('develop') }}
+
+Deliver: pick the best option (or combine them) and give your answer and the next
+concrete action.
+{% if ws.can_delegate %}
+You may delegate: list 0 to 3 sub-workstreams for parts that need more digging
+than you could do here, each with a share of what is left of your budget (shares
+add up to 1). Delegate only when it is worth the spend; an empty list is fine.
+{% else %}
+You cannot delegate further: return an empty "delegate" list.
+{% endif %}
+
+Return only JSON:
+{"answer": "2-4 sentences", "next_action": "one concrete step", "delegate": [{"title": "short name", "brief": "what to find out", "share": 0.5}]}

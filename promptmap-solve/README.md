@@ -73,9 +73,11 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
 you are the CEO: the problem and the budget per cycle. Pick a cycle and a view:
 
-- **COO view**: the refined ask and allocation, every workstream's double diamond
-  (discover, define, develop, deliver) with its sub-workstreams nested inside it, and
-  the answer and actions.
+- **COO view**: the refined ask and allocation, the workstreams as a Web Awesome
+  [`<wa-tree>`](https://webawesome.com/docs/components/tree/) (each manager with its spend,
+  a folded "Double diamond" item showing discover, define, develop and deliver, then its
+  sub-workstreams), and the answer and actions. Folds stay as you leave them across
+  reruns.
 - **CFO view**: budget, spend, what is left (or over), and what the COO spent; a card per
   workstream with spend against allocation. Double-click a workstream to see its
   breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.

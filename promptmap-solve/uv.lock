@@ -946,6 +946,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c4/4a/75beac6138c7c1186b09990c395fcdf0ae9149d7d07c0406fd0135e843c2/hstream-0.11.0-py3-none-any.whl", hash = "sha256:db28713088c4b8bd7c2e2cf89ccba03b849f11a39fadbb3474d02630e14bc167", size = 47352, upload-time = "2026-12-05T02:42:14.792Z" },
 ]
 
+[package.optional-dependencies]
+webawesome = [
+    { name = "hstream-webawesome" },
+]
+
+[[package]]
+name = "hstream-webawesome"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "hstream" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ee/28/12f3f089269979cff3e17e9de6e969d654169be8db427f40cc958624780a/hstream_webawesome-0.2.0.tar.gz", hash = "sha256:9b02959703959f1c5954b73e4d7b8a2a6a2af2a02b14893ea752ae5214d3ae78", size = 85216, upload-time = "2026-12-05T02:42:16.886Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6e/b2/031a75d08cfa5a16e97315003534af313c02777bdff811b9739cf74aed65/hstream_webawesome-0.2.0-py3-none-any.whl", hash = "sha256:508295c7038cc16a86811c7ea8294d6eac3f54959f9b59aac8fd220200ac42f1", size = 62975, upload-time = "2026-12-05T02:42:16.039Z" },
+]
+
 [[package]]
 name = "httpcore"
 version = "1.0.9"
@@ -2678,11 +2695,12 @@ dev = [
 
 [[package]]
 name = "promptmap-solve"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
-    { name = "hstream" },
+    { name = "hstream", extra = ["webawesome"] },
+    { name = "hstream-webawesome" },
     { name = "promptmap" },
     { name = "python-dotenv" },
 ]
@@ -2695,7 +2713,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
-    { name = "hstream", specifier = ">=0.11.0" },
+    { name = "hstream", extras = ["webawesome"], specifier = ">=0.11.0" },
+    { name = "hstream-webawesome", specifier = ">=0.2.0" },
     { name = "promptmap", editable = "../" },
     { name = "python-dotenv", specifier = ">=1.0" },
 ]

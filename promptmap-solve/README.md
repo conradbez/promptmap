@@ -73,11 +73,11 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
 you are the CEO: the problem and the budget per cycle. Pick a cycle and a view:
 
-- **COO view**: the refined ask and allocation, the workstreams as a Web Awesome
-  [`<wa-tree>`](https://webawesome.com/docs/components/tree/) (each manager with its spend,
-  a folded "Double diamond" item showing discover, define, develop and deliver, then its
-  sub-workstreams), and the answer and actions. Folds stay as you leave them across
-  reruns.
+- **COO view**: the refined ask and allocation, the workstreams as read-only dot-dash
+  bullets (`hs.outline` from hstream-outline): one bullet per manager with its spend,
+  a folded "Double diamond" bullet (brief, discover, define, develop, deliver), then its
+  sub-workstreams and any it asked for but could not fund. Click a dot to fold or open
+  it; folds are kept for that cycle. The answer and actions sit on the right.
 - **CFO view**: budget, spend, what is left (or over), and what the COO spent; a card per
   workstream with spend against allocation. Double-click a workstream to see its
   breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.
@@ -92,3 +92,12 @@ Cycles and your answers are kept in `solve.json`, and every run is in `.promptma
 
 Model: `--model` (any LiteLLM name, written to `settings.yml`), or the project's
 `settings.yml`, or `PM_SOLVE_MODEL`. Keys come from the environment or `.env`.
+
+## hstream-outline (not on PyPI yet)
+
+The bullets come from `hstream-outline`, which is only in the hstream repo so far.
+`vendor/hstream_outline-0.1.0-py3-none-any.whl` is built from
+`../../hstream/hstream-outline` by `scripts/vendor_outline.sh`. It is a wheel rather
+than a path to that folder, because the folder's own uv sources would pull in the local
+hstream checkout in place of hstream from PyPI. Once hstream-outline is published,
+depend on it by name and delete `vendor/`.

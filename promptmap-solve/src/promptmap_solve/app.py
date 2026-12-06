@@ -4,7 +4,7 @@ The pm-solve dashboard: an hstream script (``pm-solve --ui`` serves it).
 You are the CEO: set the problem and the budget per cycle, run a cycle, answer
 the COO's three questions.  Two views of the selected cycle:
 
-- **COO**: the refined ask and allocation, the workstreams as a <wa-tree> (each manager's double diamond folded
+- **COO**: the refined ask and allocation, the workstreams as dot-dash bullets (hs.outline; each manager's double diamond folded
   (discover, define, develop, deliver) with its sub-workstreams, and the answer.
 - **CFO**: budget against spend, per workstream; double-click a workstream to
   see the breakdown of its own run and its sub-workstreams.
@@ -20,7 +20,7 @@ from __future__ import annotations
 import html
 import os
 
-from hstream import component, hs, wa
+from hstream import component, hs
 from hstream.components.components import _post_url
 
 from promptmap_solve.session import Runner, Solver, find, walk
@@ -46,19 +46,8 @@ body { padding: 1rem 2rem; }
 .ps-col p, .ps-col li { font-size:.88rem; } .ps-col ol, .ps-col ul { padding-left:1.1rem; margin:.4rem 0 0; }
 .ps-col small, .ps-card small { color:var(--pico-muted-color); }
 .ps-big { font-size:1rem; font-weight:600; margin:.4rem 0; }
-.ps-tree { --indent-size: 18px; --indent-guide-width: 1px; --indent-guide-color: var(--pico-muted-border-color);
-           margin-top:.4rem; }
-.ps-tree wa-tree-item::part(label) { flex:1; min-width:0; white-space:normal; }
-.ps-ti-label { display:flex; align-items:center; gap:.5rem; width:100%; font-weight:600; font-size:.92rem; }
-.ps-ti-name { flex:1; } .ps-sub { font-weight:400; font-size:.75rem; color:var(--pico-muted-color); }
-.ps-ti-detail::part(label) { cursor:default; } .ps-ti-detail { font-weight:400; }
-.ps-dd-wrap { padding:.2rem 0 .5rem; width:100%; }
-.ps-ti-dd-label { font-size:.85rem; font-weight:400; color:var(--pico-muted-color); }
-.ps-ti-dd-label b { font-size:.66rem; text-transform:uppercase; letter-spacing:.05em; margin-right:.35rem; }
+hs-outline { display:block; margin-top:.4rem; font-size:.9rem; }
 .ps-ws-head { display:flex; justify-content:space-between; gap:.5rem; font-weight:600; font-size:.92rem; }
-.ps-dd { display:grid; grid-template-columns: repeat(4, 1fr); gap:.4rem; margin-top:.4rem; }
-.ps-dd > div { font-size:.8rem; border-left:3px solid var(--pico-muted-border-color); padding-left:.4rem; }
-.ps-dd b { display:block; font-size:.66rem; text-transform:uppercase; letter-spacing:.05em; color:var(--pico-muted-color); }
 .ps-pill { font-size:.7rem; padding:.05rem .45rem; border-radius:999px; background:var(--pico-muted-border-color);
            font-weight:400; white-space:nowrap; align-self:flex-start; line-height:1.5; }
 .ps-pill.over { background:#eb6f92; color:#fff } .ps-pill.ok { background:#9ccfd8; color:#000 }
@@ -89,54 +78,52 @@ def over(spent: float, budget: float) -> bool:
 # -- COO view -----------------------------------------------------------------------------------
 
 
-def spend_pill(w: dict) -> str:
+def spend_text(w: dict) -> str:
     spent = w.get("total_spent", 0.0)
-    return (f'<span class="ps-pill {"over" if over(spent, w["budget"]) else "ok"}">'
-            f'{usd(spent)} / {usd(w["budget"])}</span>')
+    flag = " · over budget" if over(spent, w["budget"]) else ""
+    return f'{usd(spent)} of {usd(w["budget"])}{flag}'
 
 
-def diamond_html(w: dict) -> str:
-    """A finished workstream's double diamond: discover, define, develop, deliver."""
-    angles = ", ".join(esc(d.get("angle", "")) for d in w.get("discover") or [] if isinstance(d, dict))
-    options = ", ".join(f'{esc(d.get("option", ""))} ({esc(d.get("payoff", ""))})'
-                        for d in w.get("develop") or [] if isinstance(d, dict))
-    deliver, define = w.get("deliver") or {}, w.get("define") or {}
-    return (f'<div class="ps-dd-wrap"><small>{esc(w["brief"])}</small><div class="ps-dd">'
-            f'<div><b>Discover</b>{angles}</div>'
-            f'<div><b>Define</b>{esc(define.get("problem", ""))}</div>'
-            f'<div><b>Develop</b>{options}</div>'
-            f'<div><b>Deliver</b>{esc(deliver.get("answer", ""))}<br>→ {esc(deliver.get("next_action", ""))}</div>'
-            "</div></div>")
+def ws_node(w: dict) -> dict:
+    """One manager as an outline bullet: its double diamond (collapsed), then its sub-workstreams.
 
-
-def ws_tree_item(w: dict) -> None:
-    """One manager as a <wa-tree-item>: its double diamond (folded), then its sub-workstreams.
-
-    Top-level managers start expanded; what the user folds stays folded across
-    reruns (hstream leaves browser-owned attributes alone).
+    Top-level managers start open, sub-workstreams start folded; folding a
+    bullet in the page is kept for that cycle.
     """
     subs = w.get("children") or []
-    note = f' <span class="ps-sub">{len(subs)} sub-workstream{"s" if len(subs) != 1 else ""}</span>' if subs else ""
-    with wa.tree_item(expanded=w["depth"] == 1):
-        hs.asis(f'<span class="ps-ti-label"><span class="ps-ti-name">{esc(w["path"])} · {esc(w["title"])}</span>'
-                f'{note}{spend_pill(w)}</span>')
-        if w["status"] == "done":
-            problem = (w.get("define") or {}).get("problem", "")
-            with wa.tree_item(klass="ps-ti-dd"):
-                hs.asis(f'<span class="ps-ti-dd-label"><b>Double diamond</b> {esc(problem)}</span>')
-                with wa.tree_item(klass="ps-ti-detail"):
-                    hs.asis(diamond_html(w))
-        else:
-            with wa.tree_item(klass="ps-ti-detail"):
-                hs.asis(f'<small>{esc(w["status"])}: {esc(w.get("error") or w.get("brief", ""))}</small>')
-        for k in subs:
-            ws_tree_item(k)
-        if w.get("unfunded"):
-            with wa.tree_item(disabled=True, klass="ps-ti-detail"):
-                hs.asis(f'<small>Asked for but not funded: {esc(", ".join(w["unfunded"]))}</small>')
+    count = f" · {len(subs)} sub-workstream{'s' if len(subs) != 1 else ''}" if subs else ""
+    node = {"id": f"ws{w['path']}", "title": f'{w["path"]} · {w["title"]}  ({spend_text(w)}{count})',
+            "collapsed": w["depth"] > 1, "children": []}
+    if w["status"] == "done":
+        define, deliver = w.get("define") or {}, w.get("deliver") or {}
+        def tag(text: str) -> str:
+            return f" ({text})" if text and text.strip() not in ("", "payoff") else ""
+
+        discover = "\n".join(f'- **{d.get("angle", "")}**{tag(d.get("confidence", ""))}: {d.get("finding", "")}'
+                              for d in w.get("discover") or [] if isinstance(d, dict))
+        develop = "\n".join(f'- **{d.get("option", "")}**{tag(d.get("payoff", "") and d["payoff"] + " payoff")}: '
+                             f'{d.get("plan", "")}' for d in w.get("develop") or [] if isinstance(d, dict))
+        node["children"].append({
+            "id": f"dd{w['path']}", "title": "Double diamond", "collapsed": True,
+            "children": [
+                {"id": f"dd{w['path']}0", "title": "Brief", "text": w.get("brief", "")},
+                {"id": f"dd{w['path']}a", "title": "Discover", "text": discover},
+                {"id": f"dd{w['path']}b", "title": "Define", "text": define.get("problem", "")
+                 + (f'\n\n_{define.get("because", "")}_' if define.get("because") else "")},
+                {"id": f"dd{w['path']}c", "title": "Develop", "text": develop},
+                {"id": f"dd{w['path']}d", "title": "Deliver", "text": f'{deliver.get("answer", "")}\n\n'
+                 f'**Next:** {deliver.get("next_action", "")}'},
+            ]})
+    else:
+        node["children"].append({"id": f"st{w['path']}", "title": f'{w["status"]}: {w.get("error", "")}'.rstrip(": ")})
+    node["children"] += [ws_node(k) for k in subs]
+    if w.get("unfunded"):
+        node["children"].append({"id": f"uf{w['path']}", "title": "Asked for but not funded: "
+                                 + ", ".join(w["unfunded"])})
+    return node
 
 
-def coo_view(c: dict) -> None:
+def coo_view(c: dict, index: int) -> None:
     coo, summary = c["coo"], c["summary"]
     alloc = [f'{esc(a["title"])} <small>{usd(a["budget"])}</small>' for a in coo.get("allocated", [])]
     with hs.html("div", klass="ps-row"):
@@ -146,9 +133,9 @@ def coo_view(c: dict) -> None:
                 f'<p><b>Budget {usd(c["budget"])}</b>, allocated to:</p>{items(alloc)}</div>')
         with hs.html("div", klass="ps-col"):
             hs.asis('<div class="ps-tag">managers · a double diamond each</div><h4>Workstreams</h4>')
-            with wa.tree(selection="leaf", klass="ps-tree"):
-                for w in c["workstreams"]:
-                    ws_tree_item(w)
+            # Read-only dot-dash bullets; the key is per cycle, so a fold the user makes
+            # (posted back as the tree) only ever stands in for that same cycle's tree.
+            hs.outline([ws_node(w) for w in c["workstreams"]], readonly=True, key=f"ws_outline_{index}")
         hs.asis(f'<div class="ps-col"><div class="ps-tag">COO · converge</div><h4>Answer / action</h4>'
                 f'<p>{esc(summary.get("answer", ""))}</p>{items([esc(a) for a in summary.get("actions", [])])}</div>')
 
@@ -264,7 +251,7 @@ else:
     if view == "CFO view":
         cfo_view(cycles[view_cycle], view_cycle, cycles)
     else:
-        coo_view(cycles[view_cycle])
+        coo_view(cycles[view_cycle], view_cycle)
 
 answers: list[str] = []
 if view_cycle is not None:

@@ -1,13 +1,14 @@
 [project]
 name = "promptmap-solve"
-version = "0.2.1"
+version = "0.2.2"
 description = "pm-solve: work a problem in budgeted cycles: a COO allocates to workstream managers who each run a double diamond, a CFO reports spend; hstream dashboard."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "promptmap>=0.9.13",
-    "hstream[webawesome]>=0.11.0",  # wa.tree for the workstream tree
-    "hstream-webawesome>=0.2.0",
+    "hstream>=0.11.0",
+    # hs.outline (dot-dash bullets) for the workstream tree; not on PyPI yet.
+    "hstream-outline>=0.1.0",
     "click>=8.1",
     "python-dotenv>=1.0",
 ]
@@ -33,3 +34,7 @@ packages = ["src/promptmap_solve"]
 
 [tool.uv.sources]
 promptmap = { path = "..", editable = true }
+# hstream-outline is not on PyPI yet: a wheel built from ../../hstream/hstream-outline
+# (a wheel, not the folder, so hstream still comes from PyPI rather than the
+# checkout that folder's own uv sources point at). Rebuild with scripts/vendor_outline.sh.
+hstream-outline = { path = "vendor/hstream_outline-0.1.0-py3-none-any.whl" }

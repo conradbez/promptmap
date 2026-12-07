@@ -9,6 +9,18 @@ Done when: {{ ref('refine').done_when }}
 Split the work into 2 to 4 workstreams that can run independently, each led by a
 manager. Give each a share of the budget (shares add up to 1): more to the
 workstreams that matter most or need the most digging.
+{% set agents = promptdata("agents") or {} %}
+{% if agents.build or agents.browse %}
+Each workstream has a "kind": "think" (default: a manager who reasons and may delegate){% if agents.build %},
+"build" (a coding agent runs code or shell commands on the CEO's computer; use it when the
+ask is to make, run or open something){% endif %}{% if agents.browse %}, "browse" (a browser agent finds facts on live
+websites){% endif %}. Say in an agent's brief exactly what done is. An agent needs a bigger share
+than a manager: it makes many calls.
+
+Return only JSON:
+{"workstreams": [{"title": "short name", "brief": "what this workstream must find out, decide or do", "share": 0.4, "kind": "think"}]}
+{% else %}
 
 Return only JSON:
 {"workstreams": [{"title": "short name", "brief": "what this manager must find out or decide", "share": 0.4}]}
+{% endif %}

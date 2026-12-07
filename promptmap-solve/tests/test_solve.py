@@ -16,8 +16,9 @@ COST = 0.001  # per LLM call
 class FakeOrg:
     """Answers by which stage asked, recognised from the JSON each prompt requests."""
 
-    def __init__(self, delegate=True, subs=None, questions=None):
+    def __init__(self, delegate=True, subs=None, questions=None, plan=None):
         self.delegate = delegate
+        self.plan = plan
         self.subs = subs
         self.questions = questions
         self.prompts = []
@@ -27,8 +28,8 @@ class FakeOrg:
         if '"done_when"' in prompt:
             return json.dumps({"ask": "halve first-month churn", "done_when": "d", "assumptions": []})
         if '"share": 0.4' in prompt:
-            return json.dumps({"workstreams": [{"title": "onboarding", "brief": "b", "share": 3},
-                                               {"title": "pricing", "brief": "b", "share": 1}]})
+            return json.dumps({"workstreams": self.plan or [{"title": "onboarding", "brief": "b", "share": 3},
+                                                            {"title": "pricing", "brief": "b", "share": 1}]})
         if '"questions"' in prompt and "reporting to the CEO" in prompt:
             return json.dumps({"answer": "do the thing", "actions": ["call Bob"],
                                "questions": self.questions or ["q1?", "q2?", "q3?", "q4?"]})
@@ -466,3 +467,62 @@ def test_web_search_engine_setting(tmp_path):
     meter("p", config={})
     assert seen == ["exa", False]
     assert meter.cache_identity_for({"web_search": "True"}) == "m+web_search:exa"
+
+
+# -- the COO and agents ----------------------------------------------------------------------------
+
+TOP_PLAN = [{"title": "open retailer tabs", "brief": "open the AU listings in Chrome", "share": 0.5, "kind": "build"},
+            {"title": "rules", "brief": "b", "share": 0.5, "kind": "think"}]
+
+
+def test_the_coo_can_hand_work_straight_to_an_agent(tmp_path):
+    builder = FakeBuilder(cost=0.05)
+    org = FakeOrg(delegate=False, plan=TOP_PLAN)
+    s = Solver(tmp_path, backend=fixed_cost(org, COST), builder=builder)
+    s.set_problem("p")
+    s.set_budget(1.0)
+    s.set_builds(True)
+    c = s.run_cycle()
+    agent, manager = c["workstreams"]
+    assert agent["kind"] == "build" and agent["status"] == "done" and agent["depth"] == 1
+    assert builder.calls[0]["brief"] == "open the AU listings in Chrome"
+    assert manager["kind"] == "think" and manager["status"] == "done"
+    allocate = next(p for p in org.prompts if '"share": 0.4' in p)
+    assert '"kind"' in allocate and "shell commands on the CEO's own" in allocate
+
+
+def test_with_agents_off_the_coo_is_told_so_and_cannot_use_them(tmp_path):
+    builder = FakeBuilder()
+    org = FakeOrg(delegate=False, plan=TOP_PLAN)
+    s = Solver(tmp_path, backend=fixed_cost(org, COST), builder=builder)
+    s.set_problem("p")
+    s.set_budget(1.0)
+    c = s.run_cycle()
+    assert builder.calls == [] and all(w["kind"] == "think" for w in c["workstreams"])
+    summary = next(p for p in org.prompts if "reporting to the CEO" in p)
+    assert "No agents are switched on" in summary
+
+
+def test_a_top_level_agent_below_the_minimum_is_not_funded(tmp_path):
+    builder = FakeBuilder()
+    plan = [{"title": "tiny build", "brief": "b", "share": 0.001, "kind": "build"},  # $0.001 < 3 x $0.002
+            {"title": "rules", "brief": "b", "share": 0.999}]
+    s = Solver(tmp_path, backend=fixed_cost(FakeOrg(delegate=False, plan=plan), COST), builder=builder)
+    s.set_problem("p")
+    s.set_budget(1.0)
+    s.set_builds(True)
+    c = s.run_cycle()
+    assert [w["title"] for w in c["workstreams"]] == ["rules"] and c["coo"]["unfunded"] == ["tiny build"]
+    assert builder.calls == []
+
+
+def test_a_budget_the_coo_uses_up_is_recorded_as_not_run(tmp_path):
+    org = FakeOrg(delegate=False)
+    s = Solver(tmp_path, backend=fixed_cost(org, 0.05))  # refine + allocate = $0.10
+    s.set_problem("p")
+    s.set_budget(0.06)
+    c = s.run_cycle()
+    assert c["not_run"] and c["workstreams"] == [] and "Raise the budget to at least $1.00" in c["summary"]["answer"]
+    assert c["spend"]["total"] == pytest.approx(0.10)
+    assert not any("reporting to the CEO" in p for p in org.prompts)  # no report paid for
+    assert len(s.cycles) == 1

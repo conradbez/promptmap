@@ -404,7 +404,10 @@ class Solver:
             raise RoundError("No problem yet: set one first.")
         self.ensure_pipeline()
         note = on_event or (lambda who, what: None)
-        base = {"problem": problem, "budget": budget, "history": self.history()}
+        # What the team can do, so the COO and managers plan with it (cycle_context.prompt).
+        agents = {"build": "build" in self._kinds_on, "browse": "browse" in self._kinds_on,
+                  "web_search": self._search_engine}
+        base = {"problem": problem, "budget": budget, "history": self.history(), "agents": agents}
 
         note("COO", "refining the ask and allocating")
         out, coo_cost = self._run(["allocate"], base, lambda m: note("COO", m))
@@ -412,8 +415,14 @@ class Solver:
         plan = [w for w in (out["allocate"] or {}).get("workstreams", []) if isinstance(w, dict)]
         # Keep back what the COO's own report will cost (about what allocating cost).
         to_share = max(budget - 2 * coo_cost, 0.0)
-        workstreams = self._fund(plan, to_share, parent_path="", parent_title=None, depth=1)
+        if to_share <= 0:
+            return self._not_run(state, budget, coo, coo_cost, note)
+        # The COO may hand work straight to an agent; one needs at least MIN_BUILD_RUNS
+        # times what the COO's own allocation cost.
+        workstreams, unfunded = self._fund_with_minimum(plan, to_share, "", None, 1, self._kinds_on,
+                                                        MIN_BUILD_RUNS * coo_cost)
         coo["allocated"] = [{"title": w["title"], "budget": w["budget"]} for w in workstreams]
+        coo["unfunded"] = [d.get("title", "") for d in unfunded]
 
         ctx = {**base, "ask": coo["ask"]}
         self._run_level(workstreams, ctx, note)
@@ -468,6 +477,37 @@ class Solver:
             })
         return out
 
+    def _fund_with_minimum(self, asks: list[dict], amount: float, path: str, title: str | None, depth: int,
+                           kinds: frozenset[str], min_agent: float) -> tuple[list[dict], list[dict]]:
+        """:meth:`_fund`, but an agent below *min_agent* goes unfunded (the smallest first),
+        which raises the others' share; (funded workstreams, asks left unfunded)."""
+        funded, unfunded = list(asks), []
+        while True:
+            kids = self._fund(funded, amount, path, title, depth, kinds)
+            short = [i for i, k in enumerate(kids) if k["kind"] in AGENT_KINDS and k["budget"] < min_agent]
+            if not short:
+                return kids, unfunded
+            unfunded.insert(0, funded.pop(min(short, key=lambda i: kids[i]["budget"])))
+
+    def _not_run(self, state: dict, budget: float, coo: dict, coo_cost: float,
+                 note: Callable[[str, str], None]) -> dict[str, Any]:
+        """The budget went on the COO's own calls: record that (and its spend), skip the report."""
+        need = 10 * coo_cost
+        message = (f"Not run: the COO's own calls cost ${coo_cost:.4f} of the ${budget:.4f} budget, which leaves "
+                   f"nothing for the workstreams once its report is paid for. Raise the budget to at least "
+                   f"${need:.2f} for this model.")
+        coo["allocated"], coo["unfunded"] = [], []
+        cycle = {"budget": budget, "coo": coo, "workstreams": [], "not_run": True,
+                 "summary": {"answer": message, "actions": []}, "questions": [], "question_options": [],
+                 "question_types": [], "answers": [],
+                 "spend": {"coo": coo_cost, "workstreams": 0.0, "total": coo_cost,
+                           "unpriced_calls": self.unpriced, "web_searches": self.searches}}
+        state = self.load()
+        state["cycles"].append(cycle)
+        self.save(state)
+        note("COO", f"done: {message}")
+        return cycle
+
     def _run_level(self, workstreams: list[dict], ctx: dict, note: Callable[[str, str], None]) -> None:
         """Run sibling workstreams in parallel; each runs its own children before returning."""
         if not workstreams:
@@ -507,18 +547,10 @@ class Solver:
         if brief["can_delegate"] and asks and left > 0:
             asks = sorted(asks, key=lambda d: -float(d.get("share") or 0))
             n = min(len(asks), int(left // cost)) if cost > 0 else len(asks)
-            funded, unfunded = asks[:n], asks[n:]
-            while True:
-                kids = self._fund(funded, left, w["path"], w["title"], w["depth"] + 1, kinds)
-                # An agent too small to be worth running goes unfunded (the smallest first),
-                # which raises the others' share.
-                short = [i for i, k in enumerate(kids)
-                         if k["kind"] in AGENT_KINDS and k["budget"] < MIN_BUILD_RUNS * cost]
-                if not short:
-                    break
-                unfunded.insert(0, funded.pop(min(short, key=lambda i: kids[i]["budget"])))
+            kids, unfunded = self._fund_with_minimum(asks[:n], left, w["path"], w["title"], w["depth"] + 1,
+                                                     kinds, MIN_BUILD_RUNS * cost)
             w["children"] = kids
-            w["unfunded"] = [d.get("title", "") for d in unfunded]
+            w["unfunded"] = [d.get("title", "") for d in unfunded + asks[n:]]
             if w["children"]:
                 note(who, f"delegating to {len(w['children'])} sub-workstream(s)")
             manager = {"title": w["title"], "problem": (out.get("define") or {}).get("problem", ""),

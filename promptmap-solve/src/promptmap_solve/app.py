@@ -166,7 +166,9 @@ def coo_view(c: dict, index: int) -> None:
         hs.asis(f'<div class="ps-col"><div class="ps-tag">COO · refine & allocate</div><h4>Refined ask</h4>'
                 f'<div class="ps-big">{esc(coo.get("ask", ""))}</div>'
                 f'<small>Done when: {esc(coo.get("done_when", ""))}</small>'
-                f'<p><b>Budget {usd(c["budget"])}</b>, allocated to:</p>{items(alloc)}</div>')
+                f'<p><b>Budget {usd(c["budget"])}</b>, allocated to:</p>{items(alloc)}'
+                + (f'<small>Asked for but not funded: {esc(", ".join(coo["unfunded"]))}</small>'
+                   if coo.get("unfunded") else "") + '</div>')
         with hs.html("div", klass="ps-col"):
             hs.asis('<div class="ps-tag">managers · a double diamond each</div><h4>Workstreams</h4>')
             # Read-only dot-dash bullets; the key is per cycle, so a fold the user makes

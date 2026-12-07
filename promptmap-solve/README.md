@@ -60,6 +60,9 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 
 ## Budget rules
 
+- If the COO's own calls use up the budget (a dearer model with a small budget), the cycle
+  is recorded as "not run" with the budget it needs, and no report is paid for.
+
 - The COO keeps back about what its own allocation cost, to pay for its report, and shares
   the rest by the shares it chose.
 - A manager runs their double diamond first. Whatever is left can fund the sub-workstreams
@@ -91,6 +94,11 @@ scratch folder:
 - The agent calls LiteLLM itself, so its spend comes from promptmap's report of the
   agent's own calls (the provider's price, e.g. OpenRouter's, when LiteLLM has none) and is
   in the CFO's totals. Calls with no price at all count as $0 in the CFO warning.
+- The COO can hand work straight to an agent too (a top-level `build` / `browse`
+  workstream, funded only with at least 3 times what the COO's own allocation cost), and
+  every COO and manager prompt is told which agents are on, so a request such as "open
+  these listings in my browser" goes to a coding agent instead of being answered with
+  "no browser tool is attached".
 - A later cycle's build with the same title continues from the earlier build's files
   (coding_agent's warm start) instead of starting empty.
 - The COO's report sees each build's answer and folder, so it can cite what was built.

@@ -5,7 +5,18 @@ The CEO's problem:
 
 This cycle's analysis may spend ${{ "%.4f"|format(promptdata("budget") or 0) }} on LLM calls. That pays for
 the thinking only: it is not a budget for the business, so do not plan around it.
-{% if promptdata("history") %}
+{% set agents = promptdata("agents") or {} %}
+
+What the team can do this cycle:
+- Managers think and reason with an LLM{% if agents.web_search %}, and can search the web while gathering facts{% endif %}.
+{% if agents.build %}- Coding agents ("build" workstreams) write and run code and shell commands on the CEO's own
+  computer, in a scratch folder: data pulls, calculations, files, prototypes. They can also open
+  web pages in the CEO's browser (macOS `open "<url>"`).
+{% endif %}{% if agents.browse %}- Browser agents ("browse" workstreams) look things up on live websites in a real browser
+  and report what they found, with links.
+{% endif %}{% if not agents.build and not agents.browse %}- No agents are switched on: nobody can run code, open a browser or act on the CEO's computer.
+  If that is needed, say the CEO can turn on builds or browse.
+{% endif %}{% if promptdata("history") %}
 
 Earlier cycles (oldest first):
 {% for r in promptdata("history") %}

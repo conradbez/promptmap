@@ -64,8 +64,18 @@ KIND_SETTING = {"build": "builds", "browse": "browse"}
 #: "files": {path: bytes}, "changes": {path: size}, "deleted", "diff", "cost", "n_calls", "unpriced_calls"}.
 Builder = Callable[[dict, dict, Callable[[str], None]], dict]
 
-#: An LLM backend for :class:`Meter`: prompt -> (text, cost in USD, tokens or None).
-Backend = Callable[[str], "tuple[str, float, int | None]"]
+#: An LLM backend for :class:`Meter`: prompt -> (text, cost in USD, tokens or None).  It is
+#: called with ``web_search=True`` for a prompt that may search the web (see :data:`WEB_SEARCH_TOOL`).
+Backend = Callable[..., "tuple[str, float, int | None]"]
+
+#: OpenRouter's server-side web search, added to the calls of prompts with
+#: ``config(web_search=true)`` (the discover step) when the project's web search is on.
+#: It costs far more than the call itself (about $0.55 a call with gemini-4-hydrogen).
+WEB_SEARCH_TOOL = {"type": "openrouter:web_search", "parameters": {"engine": "native"}}
+
+from promptmap.executor.parser_initial import register_config_keys  # noqa: E402
+
+register_config_keys("web_search")  # pm-solve's own config() key, read by Meter
 
 
 class RoundError(RuntimeError):
@@ -83,20 +93,23 @@ def litellm_backend(model: str, timeout: float = 90.0, retries: int = 2) -> Back
     the whole cycle for LiteLLM's default ten minutes.
     """
 
-    def call(prompt: str) -> tuple[str, float, int | None]:
+    def call(prompt: str, web_search: bool = False) -> tuple[str, float, int | None]:
         from promptmap.llm import quiet_litellm
 
         litellm = quiet_litellm()
+        extra = {"tools": [WEB_SEARCH_TOOL]} if web_search else {}
         response = litellm.completion(model=model, messages=[{"role": "user", "content": prompt}],
-                                      timeout=timeout, num_retries=retries)
+                                      timeout=timeout if not web_search else max(timeout, 180),
+                                      num_retries=retries, **extra)
         usage = getattr(response, "usage", None)
-        try:
-            cost = float(litellm.completion_cost(completion_response=response) or 0.0)
-        except Exception:  # noqa: BLE001 — not in LiteLLM's price table
-            cost = 0.0
+        # What the provider billed (OpenRouter reports it, web search included) first:
+        # LiteLLM's table prices only the tokens.
+        cost = float(getattr(usage, "cost", None) or 0.0)
         if not cost:
-            # Providers such as OpenRouter report the price of the call themselves.
-            cost = float(getattr(usage, "cost", None) or 0.0)
+            try:
+                cost = float(litellm.completion_cost(completion_response=response) or 0.0)
+            except Exception:  # noqa: BLE001 — not in LiteLLM's price table
+                cost = 0.0
         return response.choices[0].message.content, cost, getattr(usage, "total_tokens", None)
 
     call.cache_identity = model
@@ -106,7 +119,7 @@ def litellm_backend(model: str, timeout: float = 90.0, retries: int = 2) -> Back
 def fixed_cost(llm: Callable[[str], str], cost: float = 0.001) -> Backend:
     """A plain ``prompt -> text`` function as a backend at *cost* per call (tests, demos)."""
 
-    def call(prompt: str) -> tuple[str, float, int | None]:
+    def call(prompt: str, web_search: bool = False) -> tuple[str, float, int | None]:
         return llm(prompt), cost, None
 
     return call
@@ -119,22 +132,33 @@ class Meter:
     Prompt-cache hits never reach it: they cost nothing.
     """
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, backend: Backend, web_search: bool = False) -> None:
         self.backend = backend
+        self.web_search = web_search  # the project's toggle; a prompt opts in with config(web_search=true)
         self.cost = 0.0
         self.calls = 0
+        self.searches = 0  # calls made with the web search tool
         self.unpriced = 0  # calls the backend could not put a price on
         self._lock = threading.Lock()
         if hasattr(backend, "cache_identity"):
             self.cache_identity = backend.cache_identity
+            # A searched answer is not the same as an unsearched one: keep them apart in the cache.
+            self.cache_identity_for = lambda config: backend.cache_identity + (
+                "+web_search" if self._searches(config) else "")
+
+    def _searches(self, config: dict | None) -> bool:
+        value = (config or {}).get("web_search")
+        return self.web_search and str(value).strip().lower() in {"1", "true", "yes", "on"}
 
     def __call__(self, prompt: str, files: list | None = None, config: dict | None = None):
         from promptmap.tokens import LLMResult
 
-        text, cost, tokens = self.backend(prompt)
+        search = self._searches(config)
+        text, cost, tokens = self.backend(prompt, web_search=True) if search else self.backend(prompt)
         with self._lock:
             self.cost += cost
             self.calls += 1
+            self.searches += 1 if search else 0
             self.unpriced += 0 if cost else 1
         return LLMResult(text, spent_tokens=tokens)
 
@@ -160,6 +184,8 @@ class Solver:
         self.browser: Builder = browser or self._browse
         self._cycle_no = 0
         self._kinds_on: frozenset[str] = frozenset()
+        self._web_search_on = False
+        self.searches = 0  # web-search calls in the current cycle
         self._build_names: set[str] = set()
 
     # -- state ------------------------------------------------------------------------------
@@ -204,6 +230,16 @@ class Solver:
         self.save(state)
 
     @property
+    def web_search(self) -> bool:
+        """Whether prompts marked config(web_search=true) (the discover step) search the web."""
+        return bool(self.load().get("web_search", False))
+
+    def set_web_search(self, on: bool) -> None:
+        state = self.load()
+        state["web_search"] = bool(on)
+        self.save(state)
+
+    @property
     def browse(self) -> bool:
         """Whether managers may ask for browse workstreams (browser agents on live websites)."""
         return bool(self.load().get("browse", False))
@@ -226,6 +262,7 @@ class Solver:
             backup.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         self.save({"problem": "", "budget": state["budget"], "cycles": [], "version": STATE_VERSION,
                    "builds": state.get("builds", False), "browse": state.get("browse", False),
+                   "web_search": state.get("web_search", False),
                    "generation": state.get("generation", 0) + 1})
         return backup
 
@@ -297,7 +334,7 @@ class Solver:
         """
         import promptmap
 
-        meter = Meter(self._backend())
+        meter = Meter(self._backend(), web_search=self._web_search_on)
         kwargs: dict[str, Any] = {}
         if on_model:
             kwargs["on_model_start"] = on_model
@@ -315,6 +352,7 @@ class Solver:
             raise RoundError("; ".join(f"{k}: {v.message}" for k, v in failed.items()))
         with self._save_lock:
             self.unpriced += meter.unpriced
+            self.searches += meter.searches
         return {k: _parse(v) for k, v in results.items()}, meter.cost
 
     # -- one cycle --------------------------------------------------------------------------
@@ -333,6 +371,8 @@ class Solver:
         self.unpriced = 0
         self._cycle_no = len(state["cycles"]) + 1
         self._kinds_on = frozenset(k for k, key in KIND_SETTING.items() if state.get(key))
+        self._web_search_on = bool(state.get("web_search", False))
+        self.searches = 0
         self._build_names = set()
         problem, budget = state["problem"], float(state["budget"])
         if not problem:
@@ -366,7 +406,8 @@ class Solver:
             **_requests(summary.get("questions")),
             "answers": [],
             "spend": {"coo": coo_cost + summary_cost, "workstreams": ws_spend,
-                      "total": coo_cost + summary_cost + ws_spend, "unpriced_calls": self.unpriced},
+                      "total": coo_cost + summary_cost + ws_spend, "unpriced_calls": self.unpriced,
+                      "web_searches": self.searches},
         }
         state = self.load()
         state["cycles"].append(cycle)

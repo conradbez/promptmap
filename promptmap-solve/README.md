@@ -117,6 +117,24 @@ project's model, to find facts on live websites (prices, listings, council rules
   (pm-solve never overwrites your prompts): delete it to get the version that offers
   `browse`.
 
+## Web search (discover step)
+
+With web search on (`pm-solve --web-search`, or the **Web search** box; off by default),
+the discover step's calls carry OpenRouter's server-side web search tool:
+
+```json
+{"type": "openrouter:web_search", "parameters": {"engine": "native"}}
+```
+
+so managers look up current facts and list their sources (linked in the Discover bullets).
+Only prompts with `config(web_search=true)` search: `map/workstream/discover.prompt` ships
+with it; add it to any other prompt to let that one search too. It needs an OpenRouter
+model (e.g. `openrouter/google/gemini-4-hydrogen`) and costs far more than the call: about
+**$0.55 a call** with gemini-4-hydrogen, against $0.008 without it, so about 12 searches,
+roughly $7, a cycle. Raise the budget. The spend is what OpenRouter bills (search included),
+and the CFO view counts the searches. A `discover.prompt` from before pm-solve 0.3.2 has no
+`web_search=true`: rename it (pm-solve writes the new one) to use this.
+
 ## The dashboard
 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top

@@ -100,7 +100,10 @@ def parse_reply(reply: str, options: list[str]) -> tuple[list[str], str]:
 @click.option("--browse/--no-browse", default=None,
               help="Let managers ask for browse workstreams: browser-use agents that look things up on "
                    "live websites (pip install 'promptmap-solve[browse]'). Kept for later cycles; off by default.")
-def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, browse):
+@click.option("--web-search/--no-web-search", default=None,
+              help="Let the discover step search the web (OpenRouter's web_search tool; about $0.55 a call "
+                   "with gemini-4-hydrogen). Kept for later cycles; off by default.")
+def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, browse, web_search):
     """Set PROBLEM (if given) and run one cycle; with --ui, open the dashboard."""
     from dotenv import load_dotenv
 
@@ -125,6 +128,8 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
         solver.set_builds(builds)
     if browse is not None:
         solver.set_browse(browse)
+    if web_search is not None:
+        solver.set_web_search(web_search)
     if ui:
         serve(root_path, model_name, port, not no_browser)
         return
@@ -147,7 +152,8 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
         solver.answer(len(cycles) - 1, texts, picks)
     click.echo(f"cycle {len(cycles) + 1} · budget ${solver.budget:.4f} · {model_name}"
                + (" · builds on (coding agents run code here)" if solver.builds else "")
-               + (" · browse on (browser agents)" if solver.browse else ""))
+               + (" · browse on (browser agents)" if solver.browse else "")
+               + (" · web search on (discover step)" if solver.web_search else ""))
     try:
         c = solver.run_cycle(on_event=lambda who, what: click.echo(f"  {who}: {what}"))
     except RoundError as exc:
@@ -168,7 +174,8 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
     click.echo(f"Answer: {c['summary'].get('answer', '')}")
     s = c["spend"]
     click.echo(f"CFO: spent ${s['total']:.4f} of ${c['budget']:.4f} (COO ${s['coo']:.4f}, "
-               f"workstreams ${s['workstreams']:.4f})")
+               f"workstreams ${s['workstreams']:.4f})"
+               + (f", {s['web_searches']} web-search calls" if s.get("web_searches") else ""))
     click.echo("\n3 next tasks / requests for the CEO (answered when you next run pm-solve, or in --ui):")
     for i, q in enumerate(c["questions"]):
         kind = (c.get("question_types") or ["question"] * 3)[i] if i < len(c.get("question_types") or []) else "question"

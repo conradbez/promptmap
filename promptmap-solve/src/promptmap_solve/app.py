@@ -131,8 +131,12 @@ def ws_node(w: dict) -> dict:
         def tag(text: str) -> str:
             return f" ({text})" if text and text.strip() not in ("", "payoff") else ""
 
+        def sources(d: dict) -> str:
+            urls = [u for u in d.get("sources") or [] if isinstance(u, str) and u.startswith("http")]
+            return (" — " + ", ".join(f"[{i}]({u})" for i, u in enumerate(urls, start=1))) if urls else ""
+
         discover = "\n".join(f'- **{d.get("angle", "")}**{tag(d.get("confidence", ""))}: {d.get("finding", "")}'
-                              for d in w.get("discover") or [] if isinstance(d, dict))
+                              f'{sources(d)}' for d in w.get("discover") or [] if isinstance(d, dict))
         develop = "\n".join(f'- **{d.get("option", "")}**{tag(d.get("payoff", "") and d["payoff"] + " payoff")}: '
                              f'{d.get("plan", "")}' for d in w.get("develop") or [] if isinstance(d, dict))
         node["children"].append({
@@ -279,6 +283,8 @@ def cfo_view(c: dict, index: int, cycles: list[dict]) -> None:
                 f'<div class="ps-tile"><span>{"Left" if left >= 0 else "Over budget"}</span><b>{usd(abs(left))}</b></div>'
                 f'<div class="ps-tile"><span>COO (refine, allocate, report)</span><b>{usd(spend["coo"])}</b></div>'
                 "</div>")
+    if spend.get("web_searches"):
+        hs.markdown(f'<small>{spend["web_searches"]} discover call(s) searched the web (counted in the spend).</small>')
     if spend.get("unpriced_calls"):
         hs.markdown(f'<article><b>{spend["unpriced_calls"]} LLM calls had no known price</b> and count as $0: '
                     "LiteLLM's price table does not list this model and the provider reported no cost.</article>")
@@ -322,6 +328,10 @@ with hs.grid():
                          default_value=bool(state.get("builds", False)), key="builds")
     browse = hs.checkbox("Browse: managers may ask for browser agents (browser-use, on live websites)",
                          default_value=bool(state.get("browse", False)), key="browse")
+    web = hs.checkbox("Web search: the discover step searches the web (about $0.55 a call; raise the budget)",
+                      default_value=bool(state.get("web_search", False)), key="web_search")
+if bool(web) != bool(state.get("web_search", False)):
+    solver.set_web_search(bool(web))
 if bool(builds) != bool(state.get("builds", False)):
     solver.set_builds(bool(builds))
 if bool(browse) != bool(state.get("browse", False)):

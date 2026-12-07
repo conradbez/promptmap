@@ -408,3 +408,32 @@ def test_answers_without_picks_still_work(tmp_path):
     s.run_cycle()
     s.answer(0, ["yes"])
     assert s.cycles[0]["answers"][0]["answer"] == "yes"
+
+
+# -- web search ------------------------------------------------------------------------------------
+
+
+class SearchSpy:
+    """A backend that records which prompts asked for web search."""
+
+    def __init__(self, org):
+        self.org, self.searched = org, []
+
+    def __call__(self, prompt, web_search=False):
+        if web_search:
+            self.searched.append(prompt)
+        return self.org(prompt), 0.5 if web_search else COST, None
+
+
+def test_web_search_is_off_by_default_and_only_in_discover_when_on(tmp_path):
+    spy = SearchSpy(FakeOrg(delegate=False))
+    s = Solver(tmp_path, backend=spy)
+    s.set_problem("p")
+    c = s.run_cycle()
+    assert spy.searched == [] and c["spend"]["web_searches"] == 0
+    s.set_web_search(True)
+    c = s.run_cycle()
+    assert spy.searched and all('"finding"' in p for p in spy.searched)  # discover prompts only
+    assert c["spend"]["web_searches"] == len(spy.searched) == 2 * 3  # 2 workstreams x 3 angles
+    # The search's price is in the totals.
+    assert c["spend"]["total"] == pytest.approx(6 * 0.5 + (3 + 2 * (WS_CALLS - 3)) * COST)

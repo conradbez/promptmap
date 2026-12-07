@@ -38,7 +38,7 @@ def usd(x: float) -> str:
 hs.page_asset("""<style>
 main.container, .container { max-width: 1500px; }
 body { padding: 1rem 2rem; }
-.ps-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; }\n.ps-head > div:first-child { display:flex; align-items:baseline; gap:1rem; flex:1; flex-wrap:wrap; }\n.ps-problem { margin-bottom:1rem; }\n.ps-problem wa-textarea::part(textarea) { max-height:50vh; overflow-y:auto; }\n.ps-clear { width:auto; margin:0; padding:.3rem .9rem; font-size:.85rem; }
+.ps-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; }\n.ps-head > div:first-child { display:flex; align-items:baseline; gap:1rem; flex:1; flex-wrap:wrap; }\n.ps-problem { margin-bottom:1rem; }\n.ps-clear { width:auto; margin:0; padding:.3rem .9rem; font-size:.85rem; }
 .ps-row { display:grid; grid-template-columns: 1fr 2.4fr 1fr; gap:.75rem; margin: 1rem 0; align-items:start; }
 .ps-col { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem;
           background: var(--pico-card-background-color); }

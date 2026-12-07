@@ -33,6 +33,7 @@ from promptmap.files import (
 )
 from promptmap import agent_step_cache
 from promptmap.model_types import ModelCall, ModelKind, register_model_kind
+from promptmap.tokens import LLMResult
 
 from . import mini_swe
 
@@ -117,7 +118,8 @@ def _work(rendered: str, call: ModelCall, inputs: list[tuple[str, File]], key: s
         result = _exec_agent(rendered + note, call, workdir)
         files = _collect(workdir / "outputs")  # File reads its bytes now
     text = result["output"]
-    return Output(text, files=files) if files else text
+    # The agent's tokens join the run's tally (promptmap docs: spent / saved).
+    return LLMResult(Output(text, files=files) if files else text, spent_tokens=result.get("spent_tokens"))
 
 
 def _exec_agent(task: str, call: ModelCall, workdir: Path) -> dict:

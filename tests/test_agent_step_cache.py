@@ -212,3 +212,31 @@ def test_an_unpriced_model_counts_its_calls_and_uses_the_providers_price(monkeyp
     assert out["output"].strip() == "all done"  # unpriced calls do not stop the agent
     assert out["n_calls"] == 4 and out["unpriced_calls"] == 2
     assert out["cost"] == pytest.approx(0.02)
+
+
+def test_agent_tokens_join_the_run_tally(monkeypatch):
+    """coding_agent's tokens count like any LLM call's; its own reuse (a hit) spends none."""
+    scripted_llm(monkeypatch)
+    storage, _, results = run_models({"fix": MODEL})
+    assert results["fix"].value["spent_tokens"] == 4 * 1100
+    assert results["fix"].spent_tokens == 4 * 1100
+
+    _, _, again = run_models({"fix": MODEL}, storage=storage)  # coding_agent's own hit
+    assert again["fix"].value["cache"] == "hit"
+    assert again["fix"].spent_tokens is None
+    assert again["fix"].value["spent_tokens"] == 0
+
+
+def test_replayed_steps_spend_no_tokens(monkeypatch):
+    scripted_llm(monkeypatch, die_at=2)
+    with pytest.raises(KeyboardInterrupt):
+        run_models({"fix": MODEL})
+    scripted_llm(monkeypatch)
+    _, _, results = run_models({"fix": MODEL})
+    assert results["fix"].spent_tokens == 2 * 1100  # steps 3 and 4 only
+
+
+def test_agent_kind_tokens_join_the_run_tally(monkeypatch):
+    scripted_llm(monkeypatch)
+    _, _, results = run_models({"fix": MODEL.replace("coding_agent", "agent")})
+    assert results["fix"].spent_tokens == 4 * 1100

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from promptmap.files import Dir
+from promptmap.tokens import split_usage
 from promptmap.model_spec import ModelSpec
 from promptmap.executor.parser_model import PreviousRun
 from promptmap.model_types import ModelCall, get_model_kind
@@ -98,7 +99,8 @@ def run(base: Dir, tmp_path, llm, prompt="add the feature", inputs: dict | None 
 
     async def compute(key, compute):
         value = compute()
-        return await value if hasattr(value, "__await__") else value
+        value = await value if hasattr(value, "__await__") else value
+        return split_usage(value)[0]  # as RunContext.compute: tokens tallied, output returned
 
     async def call_llm(prompt):
         llm["prompts"].append(prompt)
@@ -317,7 +319,8 @@ def test_without_an_input_tree_the_agent_creates_one(tmp_path, agent, jev, llm):
 
     async def passthrough(key, compute):
         value = compute()
-        return await value if hasattr(value, "__await__") else value
+        value = await value if hasattr(value, "__await__") else value
+        return split_usage(value)[0]  # as RunContext.compute: tokens tallied, output returned
 
     call = ModelCall(spec=spec, outputs={}, llm=None, compute=passthrough)
     out = asyncio.run(fa.run_coding_agent("make an app", call))
@@ -1052,7 +1055,8 @@ def _run_maker(tmp_path, agent, config):
 
     async def passthrough(key, compute):
         value = compute()
-        return await value if hasattr(value, "__await__") else value
+        value = await value if hasattr(value, "__await__") else value
+        return split_usage(value)[0]  # as RunContext.compute: tokens tallied, output returned
 
     call = ModelCall(spec=spec, outputs={}, llm=None, compute=passthrough)
     asyncio.run(fa.run_coding_agent("make an app", call))

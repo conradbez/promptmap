@@ -17,6 +17,7 @@ from pathlib import Path
 
 from promptmap import agent_step_cache
 from promptmap.model_types import ModelCall, report_progress
+from promptmap.tokens import add_tokens
 
 #: The config keys the harness reads.
 CONFIG_KEYS = frozenset({"agent_model", "agent_step_limit", "agent_cost_limit"})
@@ -25,11 +26,12 @@ CONFIG_KEYS = frozenset({"agent_model", "agent_step_limit", "agent_cost_limit"})
 def run_mini_swe(task: str, call: ModelCall, workdir: Path) -> dict:
     """Run mini-swe-agent in *workdir* with *task*.
 
-    ``{"output", "logs", "time_run", "cost", "n_calls", "unpriced_calls"}``: the
-    output is what the agent submitted; the log is its message trajectory;
-    ``cost`` (USD) and ``n_calls`` count only LLM calls actually made (steps
-    replayed from the step cache are free), ``unpriced_calls`` those with no
-    known price (counted at 0).
+    ``{"output", "logs", "time_run", "cost", "n_calls", "unpriced_calls",
+    "spent_tokens"}``: the output is what the agent submitted; the log is its
+    message trajectory; ``cost`` (USD), ``n_calls`` and ``spent_tokens`` count
+    only LLM calls actually made (steps replayed from the step cache are free),
+    ``unpriced_calls`` those with no known price (counted at 0).
+    ``spent_tokens`` is None when no call reported its usage.
     On hitting ``agent_step_limit`` / ``agent_cost_limit`` the agent stops and
     the output is empty (the log's last message says why).
     """
@@ -84,6 +86,7 @@ def run_mini_swe(task: str, call: ModelCall, workdir: Path) -> dict:
         "cost": round(spend.cost, 8),
         "n_calls": spend.calls,
         "unpriced_calls": spend.unpriced,
+        "spent_tokens": spend.tokens,
     }
 
 
@@ -94,6 +97,7 @@ class Spend:
         self.cost = 0.0
         self.calls = 0
         self.unpriced = 0
+        self.tokens: int | None = None  # None: no call reported its usage
         self.fresh = False  # the response being priced came from the provider
 
 
@@ -139,6 +143,7 @@ def meter_model(model) -> Spend:
             else:
                 cost = float(getattr(usage, "cost", None) or 0.0)
         spend.calls += 1
+        spend.tokens = add_tokens(spend.tokens, _usage_tokens(response))
         spend.cost += cost
         spend.unpriced += 0 if cost > 0 else 1
         return {"cost": cost}
@@ -146,6 +151,22 @@ def meter_model(model) -> Spend:
     model._query = fresh_query
     model._calculate_cost = priced
     return spend
+
+
+def _usage_tokens(response) -> int | None:
+    """A response's total tokens: the provider's ``total_tokens``, else prompt + completion."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    get = usage.get if isinstance(usage, dict) else (lambda k: getattr(usage, k, None))
+    total = get("total_tokens")
+    if not total:
+        parts = [get("prompt_tokens"), get("completion_tokens")]
+        total = sum(int(x) for x in parts if x) if any(parts) else None
+    try:
+        return None if total is None else int(total)
+    except (TypeError, ValueError):
+        return None
 
 
 #: mini-swe-agent's own prompt says to submit with a bare

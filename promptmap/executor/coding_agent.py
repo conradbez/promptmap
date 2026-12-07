@@ -38,7 +38,7 @@ Output::
      "sum_of_changes": {"ast_summary": [...], "unified_diff": "..."} — result vs input,
      "cache":   "hit" | "replay" | "merged" | "warm" | "miss",
      "merged_by": {path: "git" | "llm"} — when files were merged,
-     "cost", "n_calls", "unpriced_calls": what the agent's own LLM calls cost
+     "cost", "n_calls", "unpriced_calls", "spent_tokens": what the agent's own LLM calls cost
                 — 0 when nothing ran (a hit, a replay, a memoised result),
      ...the agent kind's "logs" and "time_run" on a miss}
 
@@ -149,6 +149,7 @@ import time
 from promptmap.files import Dir, File, FileOutputError, safe_relpath, select_path, split_model_path
 from promptmap import agent_step_cache
 from promptmap.model_types import ModelCall, ModelKind, config_value, register_model_kind
+from promptmap.tokens import LLMResult
 
 from . import mini_swe
 
@@ -885,7 +886,7 @@ def _finish(call, last: Last, base: Dir, verdict: str, changes, deleted, **extra
 
 #: The agent's spend on a reused result (``hit`` / ``replay`` / memoised): no
 #: agent calls.  A miss or warm run reports what its calls cost (see mini_swe).
-NO_SPEND = {"cost": 0.0, "n_calls": 0, "unpriced_calls": 0}
+NO_SPEND = {"cost": 0.0, "n_calls": 0, "unpriced_calls": 0, "spent_tokens": 0}
 
 
 def _shape(call, output, base: Dir, result: Dir, changes: dict[str, bytes], deleted, verdict) -> dict:
@@ -954,7 +955,8 @@ async def _run_agent(
             raw = _exec_agent(task, dataclasses.replace(call, spec=spec))
             result = json.loads(raw) if isinstance(raw, str) else raw
             result["result"] = snapshot_dir(root, keep=set(start.entries), name=base.name)
-            return result
+            # The agent's tokens join the run's tally (promptmap docs: spent / saved).
+            return LLMResult(result, spent_tokens=result.get("spent_tokens"))
     value = await call.compute(key, compute=lambda: asyncio.to_thread(work))
     value = json.loads(value) if isinstance(value, str) else dict(value)
     result: Dir = value["result"]

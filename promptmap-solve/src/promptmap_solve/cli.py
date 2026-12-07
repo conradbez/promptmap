@@ -70,6 +70,19 @@ def serve(root: Path, model: str, port: int, open_browser: bool) -> None:
         pass
 
 
+def parse_reply(reply: str, options: list[str]) -> tuple[list[str], str]:
+    """A CLI reply as (options ticked, own words): leading numbers like ``1,3`` tick options."""
+    import re
+
+    m = re.match(r"^\s*(\d+(?:\s*[,\s]\s*\d+)*)\b\s*[:;,-]?\s*(.*)$", reply, re.S) if options else None
+    if not m:
+        return [], reply
+    nums = [int(n) for n in re.findall(r"\d+", m.group(1))]
+    if not all(1 <= n <= len(options) for n in nums):
+        return [], reply
+    return [options[n - 1] for n in dict.fromkeys(nums)], m.group(2).strip()
+
+
 @click.command()
 @click.argument("problem", required=False)
 @click.option("--model", "-m", default=None, metavar="PROVIDER/MODEL",
@@ -119,9 +132,19 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
         raise click.ClickException('no problem yet: pm-solve "describe the problem"')
     cycles = solver.cycles
     if cycles and not cycles[-1].get("answers") and cycles[-1].get("questions") and sys.stdin.isatty():
-        click.echo(f"Cycle {len(cycles)} asked the CEO (Enter to skip):")
-        solver.answer(len(cycles) - 1, [click.prompt(f"  {q}", default="", show_default=False)
-                                        for q in cycles[-1]["questions"]])
+        last = cycles[-1]
+        click.echo(f"Cycle {len(cycles)} asked the CEO (option numbers like 1,3 and/or your own words; Enter to skip):")
+        texts, picks = [], []
+        for i, q in enumerate(last["questions"]):
+            opts = (last.get("question_options") or [[]] * 3)[i] if i < len(last.get("question_options") or []) else []
+            click.echo(f"  {q}")
+            for j, o in enumerate(opts, start=1):
+                click.echo(f"     {j}. {o}")
+            reply = click.prompt("  >", default="", show_default=False).strip()
+            picked, words = parse_reply(reply, opts)
+            picks.append(picked)
+            texts.append(words)
+        solver.answer(len(cycles) - 1, texts, picks)
     click.echo(f"cycle {len(cycles) + 1} · budget ${solver.budget:.4f} · {model_name}"
                + (" · builds on (coding agents run code here)" if solver.builds else "")
                + (" · browse on (browser agents)" if solver.browse else ""))
@@ -146,9 +169,13 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
     s = c["spend"]
     click.echo(f"CFO: spent ${s['total']:.4f} of ${c['budget']:.4f} (COO ${s['coo']:.4f}, "
                f"workstreams ${s['workstreams']:.4f})")
-    click.echo("\n3 questions for the CEO (answered when you next run pm-solve, or in --ui):")
-    for q in c["questions"]:
-        click.echo(f"  ? {q}")
+    click.echo("\n3 next tasks / requests for the CEO (answered when you next run pm-solve, or in --ui):")
+    for i, q in enumerate(c["questions"]):
+        kind = (c.get("question_types") or ["question"] * 3)[i] if i < len(c.get("question_types") or []) else "question"
+        click.echo(f"  {'!' if kind == 'task' else '?'} {q}")
+        opts = c.get("question_options") or []
+        for j, o in enumerate(opts[i] if i < len(opts) else [], start=1):
+            click.echo(f"      {j}. {o}")
 
 
 if __name__ == "__main__":

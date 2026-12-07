@@ -3,10 +3,10 @@
 Work a problem in cycles, run like a small company of LLM prompts on a budget.
 
 - **You are the CEO.** You state the problem, set the budget for each cycle (USD of LLM
-  spend), and answer three questions after each cycle.
+  spend), and answer the COO's 3 next tasks / requests after each cycle.
 - **The COO** refines your ask, splits it into 2 to 4 workstreams and shares the budget
   between them. At the end of the cycle it combines their results into the answer, the
-  actions and the three questions for you.
+  actions and 3 next tasks / requests for you, each with options to tick.
 - **Each workstream is a manager** who runs their own double diamond on their brief, and
   can hand what is left of their budget to sub-workstreams. Each sub-workstream runs
   the same double diamond.
@@ -33,7 +33,7 @@ pm-solve 0.2 keeps that loop and gives each workstream its own double diamond:
 CEO: problem + budget ──► COO: refine ─► allocate ──┬─► manager 1: double diamond ─┬─► sub-workstream 1.1 …
                                                      ├─► manager 2: double diamond   └─► sub-workstream 1.2 …
                                                      └─► manager 3: double diamond
-                          COO: report (answer, actions, 3 questions) ◄── every manager's delivery
+                          COO: report (answer, actions, 3 requests)   ◄── every manager's delivery
 CEO answers ──► next cycle                CFO: spend per workstream ◄── every LLM call, metered
 ```
 
@@ -54,7 +54,7 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 | `map/workstream/define.prompt` | manager | the one problem to solve |
 | `map/workstream/options.prompt`, `develop.prompt` | manager | 3 options, then a plan per option |
 | `map/workstream/deliver.prompt` | manager | answer, next action, sub-workstreams to fund |
-| `map/coo/summary.prompt` | COO | the cycle's answer, actions, 3 questions |
+| `map/coo/summary.prompt` | COO | the cycle's answer, actions, 3 next tasks / requests for the CEO with options |
 | `map/build/build_context.prompt`, `build.prompt` | build workstream | a coding agent's brief; it writes and runs code (only with `--builds`) |
 | `map/browse/browse_context.prompt`, `browse.prompt` | browse workstream | a browser agent's brief; it looks things up on live websites (only with `--browse`) |
 
@@ -137,7 +137,13 @@ and saves the old state as `solve.<time>.json`. Pick a cycle and a view:
   Double-click a workstream to see its
   breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.
 
-Below the views are the three questions for the CEO. "Save answers & run next cycle"
+Below the views are the COO's 3 next tasks / requests for the CEO, each marked
+`question` or `task` (approve spend, make a call, share data). Each comes with 2 to 4
+options: tick any number of them, and/or write your own answer below. The next cycle
+reads the ticked options followed by your words. In the terminal, `pm-solve` lists the
+options numbered; reply `1,3`, or `2 but cap it at $150`, or just your own words. (A
+`map/coo/summary.prompt` from before pm-solve 0.3.1 asks plain questions with no options:
+delete it to get the new one.) "Save answers & run next cycle"
 starts the cycle in the background. The page shows who is working on what and updates
 in place every 3 s (an htmx poll that hstream morphs into the page, so no flash and no
 lost scroll or folds) until the cycle is done.

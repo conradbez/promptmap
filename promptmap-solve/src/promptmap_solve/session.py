@@ -2,7 +2,8 @@
 A pm-solve project: an organisation that works a problem in cycles.
 
 - **CEO** (the human): states the problem, sets the cycle's budget (USD of LLM
-  spend) and answers three questions after each cycle.
+  spend) and answers the COO's 3 next tasks / requests after each cycle (ticking
+  any of the options the COO offers, and writing their own).
 - **COO** (``map/coo/``): refines the ask, splits it into 2-4 workstreams and
   shares the budget between them; at the end, combines their results into the
   cycle's answer, actions and the three questions.
@@ -242,12 +243,23 @@ class Solver:
         state["budget"] = float(budget)
         self.save(state)
 
-    def answer(self, cycle_index: int, answers: list[str]) -> None:
-        """Store the CEO's answers to cycle *cycle_index*'s questions (blank = unanswered)."""
+    def answer(self, cycle_index: int, answers: list[str], picks: list[list[str]] | None = None) -> None:
+        """Store the CEO's answers to cycle *cycle_index*'s requests (blank = unanswered).
+
+        *picks* are the options ticked per request (any number); the stored ``answer``
+        is those options then the CEO's own words, so the next cycle reads one text.
+        """
         state = self.load()
         c = state["cycles"][cycle_index]
-        c["answers"] = [{"question": q, "answer": a.strip()}
-                        for q, a in zip(c["questions"], answers) if a and a.strip()]
+        picks = list(picks or [])
+        out = []
+        for i, q in enumerate(c["questions"]):
+            text = (answers[i] if i < len(answers) else "") or ""
+            picked = [p for p in (picks[i] if i < len(picks) else []) if p]
+            combined = "; ".join(picked + ([text.strip()] if text.strip() else []))
+            if combined:
+                out.append({"question": q, "answer": combined, "picked": picked, "note": text.strip()})
+        c["answers"] = out
         self.save(state)
 
     # -- pipeline ---------------------------------------------------------------------------
@@ -351,7 +363,7 @@ class Solver:
             "coo": coo,
             "workstreams": workstreams,
             "summary": {"answer": summary.get("answer", ""), "actions": summary.get("actions", [])},
-            "questions": list(summary.get("questions", []))[:3],
+            **_requests(summary.get("questions")),
             "answers": [],
             "spend": {"coo": coo_cost + summary_cost, "workstreams": ws_spend,
                       "total": coo_cost + summary_cost + ws_spend, "unpriced_calls": self.unpriced},
@@ -576,6 +588,25 @@ class Solver:
             "n_calls": int(r.get("n_calls") or 0),
             "unpriced_calls": int(r.get("unpriced_calls") or 0),
         }
+
+
+def _requests(raw: Any) -> dict[str, list]:
+    """The COO's 3 requests as ``questions`` (the text, as before) plus ``question_options``
+    (what the CEO can tick) and ``question_types`` (question / task).  Plain strings
+    (an older summary.prompt) have no options."""
+    questions, options, types = [], [], []
+    for item in list(raw or [])[:3]:
+        if isinstance(item, dict):
+            text = str(item.get("ask") or item.get("question") or "").strip()
+            opts = [str(o).strip() for o in item.get("options") or [] if str(o).strip()][:4]
+            kind = "task" if str(item.get("type") or "").strip().lower().startswith("task") else "question"
+        else:
+            text, opts, kind = str(item).strip(), [], "question"
+        if text:
+            questions.append(text)
+            options.append(opts)
+            types.append(kind)
+    return {"questions": questions, "question_options": options, "question_types": types}
 
 
 def _results_text(workstreams: list[dict], indent: str = "") -> str:

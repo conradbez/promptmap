@@ -2,7 +2,7 @@
 The pm-solve dashboard: an hstream script (``pm-solve --ui`` serves it).
 
 You are the CEO: set the problem and the budget per cycle, run a cycle, answer
-the COO's three questions.  Two views of the selected cycle:
+the COO's 3 next tasks / requests (tick any of its options, or write your own).  Two views of the selected cycle:
 
 - **COO**: the refined ask and allocation, the workstreams as dot-dash bullets (hs.outline; each manager's double diamond folded
   (discover, define, develop, deliver) with its sub-workstreams, and the answer.
@@ -57,6 +57,9 @@ hs-outline { display:block; margin-top:.4rem; font-size:.9rem; }
            font-weight:400; white-space:nowrap; align-self:flex-start; line-height:1.5; }
 .ps-pill.over { background:#eb6f92; color:#fff } .ps-pill.ok { background:#9ccfd8; color:#000 }
 .ps-qs { border:2px solid var(--pico-primary); border-radius:10px; padding:1rem; }
+.ps-ask { margin:.9rem 0 .3rem; } .ps-ask .ps-pill { margin-right:.3rem; }
+.ps-opts { display:flex; flex-wrap:wrap; gap:.2rem 1.4rem; margin:.2rem 0 .4rem; }
+.ps-opts label { font-size:.9rem; margin:0; }
 .ps-tiles { display:grid; grid-template-columns: repeat(4, 1fr); gap:.75rem; margin:1rem 0; }
 .ps-tile { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem; }
 .ps-tile b { display:block; font-size:1.4rem; } .ps-tile span { font-size:.75rem; color:var(--pico-muted-color); }
@@ -348,13 +351,28 @@ else:
         coo_view(cycles[view_cycle], view_cycle)
 
 answers: list[str] = []
+picks: list[list[str]] = []
 if view_cycle is not None:
     c = cycles[view_cycle]
-    given = {a["question"]: a["answer"] for a in c.get("answers", [])}
+    # An answer saved before options existed has no "note": its whole text is the note.
+    given = {a["question"]: a for a in c.get("answers", [])}
+    options = c.get("question_options") or []
+    types = c.get("question_types") or []
     with hs.html("section", klass="ps-qs"):
-        hs.markdown(f"#### 3 questions for the CEO (cycle {view_cycle + 1})")
+        hs.markdown(f"#### 3 next tasks / requests for the CEO (cycle {view_cycle + 1})")
         for i, q in enumerate(c.get("questions", [])):
-            answers.append(wa.textarea(q, default_value=given.get(q, ""), rows=2, resize="auto", key=f"a_{gen}_{view_cycle}_{i}"))
+            saved = given.get(q, {})
+            tag = "task" if i < len(types) and types[i] == "task" else "question"
+            hs.markdown(f'<div class="ps-ask"><span class="ps-pill">{tag}</span> <b>{esc(q)}</b></div>')
+            ticked = []
+            with hs.html("div", klass="ps-opts"):
+                for j, opt in enumerate(options[i] if i < len(options) else []):
+                    if hs.checkbox(opt, default_value=opt in saved.get("picked", []), key=f"o_{gen}_{view_cycle}_{i}_{j}"):
+                        ticked.append(opt)
+            picks.append(ticked)
+            answers.append(wa.textarea(None, default_value=saved.get("note", saved.get("answer", "")), rows=2,
+                                       resize="auto", placeholder="Your own answer, or a note on what you ticked",
+                                       key=f"a_{gen}_{view_cycle}_{i}"))
         if view_cycle != len(cycles) - 1:
             hs.markdown("<small>Answers to an earlier cycle count from the next cycle you run.</small>")
 
@@ -382,10 +400,10 @@ else:
     label = "Save answers & run next cycle" if cycles else "Run first cycle"
     if hs.button(label, full_width=True, key="run"):
         if view_cycle is not None:
-            solver.answer(view_cycle, answers)
+            solver.answer(view_cycle, answers, picks)
         if not solver.problem:
             status.markdown("<article>Write the problem first.</article>")
         elif runner.start(solver):
             show_progress()
-    elif view_cycle is not None and any(answers):
-        solver.answer(view_cycle, answers)
+    elif view_cycle is not None and (any(answers) or any(picks)):
+        solver.answer(view_cycle, answers, picks)

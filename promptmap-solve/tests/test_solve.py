@@ -16,9 +16,10 @@ COST = 0.001  # per LLM call
 class FakeOrg:
     """Answers by which stage asked, recognised from the JSON each prompt requests."""
 
-    def __init__(self, delegate=True, subs=None):
+    def __init__(self, delegate=True, subs=None, questions=None):
         self.delegate = delegate
         self.subs = subs
+        self.questions = questions
         self.prompts = []
 
     def __call__(self, prompt: str) -> str:
@@ -30,7 +31,7 @@ class FakeOrg:
                                                {"title": "pricing", "brief": "b", "share": 1}]})
         if '"questions"' in prompt and "reporting to the CEO" in prompt:
             return json.dumps({"answer": "do the thing", "actions": ["call Bob"],
-                               "questions": ["q1?", "q2?", "q3?", "q4?"]})
+                               "questions": self.questions or ["q1?", "q2?", "q3?", "q4?"]})
         if '"delegate"' in prompt:
             subs = self.subs or [{"title": "sub a", "brief": "b", "share": 0.7},
                                  {"title": "sub b", "brief": "b", "share": 0.3}]
@@ -374,3 +375,36 @@ def test_the_real_browser_reports_its_spend(tmp_path, monkeypatch):
     task, options = seen[0]
     assert "find Perth's footpath vending rules" in task and options["headless"] is True
     assert options["llm"] == "openrouter:deepseek/deepseek-v4.1-flash-1017" and options["max_steps"] == 20
+
+
+# -- the CEO's next tasks / requests ---------------------------------------------------------------
+
+REQUESTS = [{"ask": "Which area?", "type": "question", "options": ["Perth GCCSA", "Peel too", "CBD only"]},
+            {"ask": "Approve $200 of data?", "type": "task", "options": ["Yes", "No"]},
+            "Anything else?"]
+
+
+def test_requests_carry_options_and_ticks_reach_the_next_cycle(tmp_path):
+    org = FakeOrg(delegate=False, questions=REQUESTS)
+    s = Solver(tmp_path, backend=fixed_cost(org, COST))
+    s.set_problem("p")
+    c = s.run_cycle()
+    assert c["questions"] == ["Which area?", "Approve $200 of data?", "Anything else?"]
+    assert c["question_options"] == [["Perth GCCSA", "Peel too", "CBD only"], ["Yes", "No"], []]
+    assert c["question_types"] == ["question", "task", "question"]
+    s.answer(0, ["", "but cap it at $150", ""], [["Perth GCCSA", "Peel too"], ["Yes"], []])
+    a = s.cycles[0]["answers"]
+    assert [x["answer"] for x in a] == ["Perth GCCSA; Peel too", "Yes; but cap it at $150"]
+    assert a[1]["picked"] == ["Yes"] and a[1]["note"] == "but cap it at $150"
+    org.prompts.clear()
+    s.run_cycle()
+    refine = next(p for p in org.prompts if '"done_when"' in p)
+    assert "Perth GCCSA; Peel too" in refine and "cap it at $150" in refine
+
+
+def test_answers_without_picks_still_work(tmp_path):
+    s = Solver(tmp_path, backend=fixed_cost(FakeOrg(delegate=False), COST))
+    s.set_problem("p")
+    s.run_cycle()
+    s.answer(0, ["yes"])
+    assert s.cycles[0]["answers"][0]["answer"] == "yes"

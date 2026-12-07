@@ -328,10 +328,13 @@ with hs.grid():
                          default_value=bool(state.get("builds", False)), key="builds")
     browse = hs.checkbox("Browse: managers may ask for browser agents (browser-use, on live websites)",
                          default_value=bool(state.get("browse", False)), key="browse")
-    web = hs.checkbox("Web search: the discover step searches the web (about $0.55 a call; raise the budget)",
-                      default_value=bool(state.get("web_search", False)), key="web_search")
-if bool(web) != bool(state.get("web_search", False)):
-    solver.set_web_search(bool(web))
+    engines = {"Web search: off": "", "Web search: exa (about $0.13 a call)": "exa",
+               "Web search: native (about $0.55 a call)": "native"}
+    current = solver.web_search
+    web = hs.select_box(list(engines), default_value=next(k for k, v in engines.items() if v == current),
+                        title="Discover step searches the web (raise the budget)", key="web_search_engine")
+if engines.get(web, current) != current:
+    solver.set_web_search(engines[web] or "off")
 if bool(builds) != bool(state.get("builds", False)):
     solver.set_builds(bool(builds))
 if bool(browse) != bool(state.get("browse", False)):

@@ -417,11 +417,12 @@ class SearchSpy:
     """A backend that records which prompts asked for web search."""
 
     def __init__(self, org):
-        self.org, self.searched = org, []
+        self.org, self.searched, self.engines = org, [], []
 
     def __call__(self, prompt, web_search=False):
         if web_search:
             self.searched.append(prompt)
+            self.engines.append(web_search)
         return self.org(prompt), 0.5 if web_search else COST, None
 
 
@@ -431,9 +432,37 @@ def test_web_search_is_off_by_default_and_only_in_discover_when_on(tmp_path):
     s.set_problem("p")
     c = s.run_cycle()
     assert spy.searched == [] and c["spend"]["web_searches"] == 0
-    s.set_web_search(True)
+    s.set_web_search(True)  # on: exa, the cheaper engine
+    assert s.web_search == "exa"
     c = s.run_cycle()
     assert spy.searched and all('"finding"' in p for p in spy.searched)  # discover prompts only
+    assert set(spy.engines) == {"exa"}
     assert c["spend"]["web_searches"] == len(spy.searched) == 2 * 3  # 2 workstreams x 3 angles
     # The search's price is in the totals.
     assert c["spend"]["total"] == pytest.approx(6 * 0.5 + (3 + 2 * (WS_CALLS - 3)) * COST)
+
+
+def test_web_search_engine_setting(tmp_path):
+    from promptmap_solve.session import Meter, search_engine
+
+    s = Solver(tmp_path)
+    assert s.web_search == ""
+    s.set_web_search("native")
+    assert s.web_search == "native"
+    s.set_web_search("off")
+    assert s.web_search == ""
+    with pytest.raises(ValueError):
+        s.set_web_search("bing")
+    assert search_engine(True) == "native"  # what pm-solve 0.3.2 stored
+    seen = []
+
+    def backend(prompt, web_search=False):
+        seen.append(web_search)
+        return "x", 0.1, None
+
+    backend.cache_identity = "m"
+    meter = Meter(backend, web_search="exa")
+    meter("p", config={"web_search": "True"})
+    meter("p", config={})
+    assert seen == ["exa", False]
+    assert meter.cache_identity_for({"web_search": "True"}) == "m+web_search:exa"

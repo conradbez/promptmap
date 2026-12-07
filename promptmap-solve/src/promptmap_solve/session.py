@@ -65,13 +65,29 @@ KIND_SETTING = {"build": "builds", "browse": "browse"}
 Builder = Callable[[dict, dict, Callable[[str], None]], dict]
 
 #: An LLM backend for :class:`Meter`: prompt -> (text, cost in USD, tokens or None).  It is
-#: called with ``web_search=True`` for a prompt that may search the web (see :data:`WEB_SEARCH_TOOL`).
+#: called with ``web_search="exa"`` / ``"native"`` for a prompt that may search the web
+#: (see :data:`SEARCH_ENGINES`).
 Backend = Callable[..., "tuple[str, float, int | None]"]
 
-#: OpenRouter's server-side web search, added to the calls of prompts with
-#: ``config(web_search=true)`` (the discover step) when the project's web search is on.
-#: It costs far more than the call itself (about $0.55 a call with gemini-4-hydrogen).
-WEB_SEARCH_TOOL = {"type": "openrouter:web_search", "parameters": {"engine": "native"}}
+#: OpenRouter's server-side web search engines, added as
+#: ``{"type": "openrouter:web_search", "parameters": {"engine": ...}}`` to the calls of
+#: prompts with ``config(web_search=true)`` (the discover step) when the project's web
+#: search is on.  Measured with gemini-4-hydrogen (Dec 2026): exa about $0.13 a call
+#: (mostly the results' tokens; about $0.06 with deepseek), native about $0.55; a call
+#: without search $0.008.
+SEARCH_ENGINES = {"exa": "about $0.13 a call", "native": "about $0.55 a call"}
+
+
+def search_engine(value: Any) -> str:
+    """A web search setting as an engine name, "" when off.  True (pm-solve 0.3.2) meant native."""
+    if value is True:
+        return "native"
+    text = str(value or "").strip().lower()
+    return text if text in SEARCH_ENGINES else ""
+
+
+def web_search_tool(engine: str) -> dict:
+    return {"type": "openrouter:web_search", "parameters": {"engine": engine}}
 
 from promptmap.executor.parser_initial import register_config_keys  # noqa: E402
 
@@ -93,11 +109,12 @@ def litellm_backend(model: str, timeout: float = 90.0, retries: int = 2) -> Back
     the whole cycle for LiteLLM's default ten minutes.
     """
 
-    def call(prompt: str, web_search: bool = False) -> tuple[str, float, int | None]:
+    def call(prompt: str, web_search: "str | bool" = False) -> tuple[str, float, int | None]:
         from promptmap.llm import quiet_litellm
 
         litellm = quiet_litellm()
-        extra = {"tools": [WEB_SEARCH_TOOL]} if web_search else {}
+        engine = search_engine(web_search)
+        extra = {"tools": [web_search_tool(engine)]} if engine else {}
         response = litellm.completion(model=model, messages=[{"role": "user", "content": prompt}],
                                       timeout=timeout if not web_search else max(timeout, 180),
                                       num_retries=retries, **extra)
@@ -119,7 +136,7 @@ def litellm_backend(model: str, timeout: float = 90.0, retries: int = 2) -> Back
 def fixed_cost(llm: Callable[[str], str], cost: float = 0.001) -> Backend:
     """A plain ``prompt -> text`` function as a backend at *cost* per call (tests, demos)."""
 
-    def call(prompt: str, web_search: bool = False) -> tuple[str, float, int | None]:
+    def call(prompt: str, web_search: "str | bool" = False) -> tuple[str, float, int | None]:
         return llm(prompt), cost, None
 
     return call
@@ -132,9 +149,10 @@ class Meter:
     Prompt-cache hits never reach it: they cost nothing.
     """
 
-    def __init__(self, backend: Backend, web_search: bool = False) -> None:
+    def __init__(self, backend: Backend, web_search: "str | bool" = "") -> None:
         self.backend = backend
-        self.web_search = web_search  # the project's toggle; a prompt opts in with config(web_search=true)
+        # The project's engine ("" = off); a prompt opts in with config(web_search=true).
+        self.engine = search_engine(web_search)
         self.cost = 0.0
         self.calls = 0
         self.searches = 0  # calls made with the web search tool
@@ -144,17 +162,17 @@ class Meter:
             self.cache_identity = backend.cache_identity
             # A searched answer is not the same as an unsearched one: keep them apart in the cache.
             self.cache_identity_for = lambda config: backend.cache_identity + (
-                "+web_search" if self._searches(config) else "")
+                f"+web_search:{self.engine}" if self._searches(config) else "")
 
     def _searches(self, config: dict | None) -> bool:
         value = (config or {}).get("web_search")
-        return self.web_search and str(value).strip().lower() in {"1", "true", "yes", "on"}
+        return bool(self.engine) and str(value).strip().lower() in {"1", "true", "yes", "on"}
 
     def __call__(self, prompt: str, files: list | None = None, config: dict | None = None):
         from promptmap.tokens import LLMResult
 
         search = self._searches(config)
-        text, cost, tokens = self.backend(prompt, web_search=True) if search else self.backend(prompt)
+        text, cost, tokens = self.backend(prompt, web_search=self.engine) if search else self.backend(prompt)
         with self._lock:
             self.cost += cost
             self.calls += 1
@@ -184,7 +202,7 @@ class Solver:
         self.browser: Builder = browser or self._browse
         self._cycle_no = 0
         self._kinds_on: frozenset[str] = frozenset()
-        self._web_search_on = False
+        self._search_engine = ""
         self.searches = 0  # web-search calls in the current cycle
         self._build_names: set[str] = set()
 
@@ -230,13 +248,20 @@ class Solver:
         self.save(state)
 
     @property
-    def web_search(self) -> bool:
-        """Whether prompts marked config(web_search=true) (the discover step) search the web."""
-        return bool(self.load().get("web_search", False))
+    def web_search(self) -> str:
+        """The engine prompts marked config(web_search=true) (the discover step) search with:
+        "exa", "native", or "" (off)."""
+        return search_engine(self.load().get("web_search"))
 
-    def set_web_search(self, on: bool) -> None:
+    def set_web_search(self, engine: "str | bool") -> None:
+        """Turn web search off ("", False, "off") or on with an engine; True means exa (the cheaper)."""
+        if engine is True:
+            engine = "exa"
+        name = search_engine(engine)
+        if engine not in (False, None, "", "off") and not name:
+            raise ValueError(f"web search engine must be one of off, {', '.join(SEARCH_ENGINES)}; got {engine!r}.")
         state = self.load()
-        state["web_search"] = bool(on)
+        state["web_search"] = name
         self.save(state)
 
     @property
@@ -262,7 +287,7 @@ class Solver:
             backup.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         self.save({"problem": "", "budget": state["budget"], "cycles": [], "version": STATE_VERSION,
                    "builds": state.get("builds", False), "browse": state.get("browse", False),
-                   "web_search": state.get("web_search", False),
+                   "web_search": search_engine(state.get("web_search")),
                    "generation": state.get("generation", 0) + 1})
         return backup
 
@@ -334,7 +359,7 @@ class Solver:
         """
         import promptmap
 
-        meter = Meter(self._backend(), web_search=self._web_search_on)
+        meter = Meter(self._backend(), web_search=self._search_engine)
         kwargs: dict[str, Any] = {}
         if on_model:
             kwargs["on_model_start"] = on_model
@@ -371,7 +396,7 @@ class Solver:
         self.unpriced = 0
         self._cycle_no = len(state["cycles"]) + 1
         self._kinds_on = frozenset(k for k, key in KIND_SETTING.items() if state.get(key))
-        self._web_search_on = bool(state.get("web_search", False))
+        self._search_engine = search_engine(state.get("web_search"))
         self.searches = 0
         self._build_names = set()
         problem, budget = state["problem"], float(state["budget"])

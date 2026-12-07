@@ -100,9 +100,9 @@ def parse_reply(reply: str, options: list[str]) -> tuple[list[str], str]:
 @click.option("--browse/--no-browse", default=None,
               help="Let managers ask for browse workstreams: browser-use agents that look things up on "
                    "live websites (pip install 'promptmap-solve[browse]'). Kept for later cycles; off by default.")
-@click.option("--web-search/--no-web-search", default=None,
-              help="Let the discover step search the web (OpenRouter's web_search tool; about $0.55 a call "
-                   "with gemini-4-hydrogen). Kept for later cycles; off by default.")
+@click.option("--web-search", "web_search", default=None, type=click.Choice(["off", "exa", "native"]),
+              help="Let the discover step search the web through OpenRouter's web_search tool: exa (about "
+                   "$0.13 a call with gemini-4-hydrogen) or native (about $0.55). Kept for later cycles; off by default.")
 def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, browse, web_search):
     """Set PROBLEM (if given) and run one cycle; with --ui, open the dashboard."""
     from dotenv import load_dotenv
@@ -153,7 +153,7 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, br
     click.echo(f"cycle {len(cycles) + 1} · budget ${solver.budget:.4f} · {model_name}"
                + (" · builds on (coding agents run code here)" if solver.builds else "")
                + (" · browse on (browser agents)" if solver.browse else "")
-               + (" · web search on (discover step)" if solver.web_search else ""))
+               + (f" · web search: {solver.web_search} (discover step)" if solver.web_search else ""))
     try:
         c = solver.run_cycle(on_event=lambda who, what: click.echo(f"  {who}: {what}"))
     except RoundError as exc:

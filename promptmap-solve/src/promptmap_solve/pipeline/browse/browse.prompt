@@ -1,0 +1,17 @@
+{# A browse workstream: a browser-use agent that looks things up on live websites.
+   pm-solve adds config(browser_report_usage=true, browser_model=<the project's model>)
+   when it runs this. browser-use has no cost limit: browser_max_steps is the stop.
+   browser_headless=False shows the browser window while it works. #}
+{{ config(model_type="browser_use", browser_headless=True, browser_max_steps=20) }}
+{{ ref('browse_context') }}
+
+Find what the brief asks for on real websites. Read only: do not sign up, log in,
+buy anything or submit forms. Prefer primary sources (official registers,
+statistics offices, the businesses' own sites). Search engines (Google,
+DuckDuckGo, Bing) usually block automated browsers with a CAPTCHA: go straight to
+the site you expect to hold the answer by its URL (a council's own site, the
+statistics office), and use the site's own search box or menu. Download a file
+only if the brief needs its data.
+
+Reply with what you found: the facts and numbers, each with the URL it came from,
+and what you could not find.

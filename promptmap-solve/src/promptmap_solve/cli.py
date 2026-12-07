@@ -8,6 +8,7 @@ to workstream managers who each run a double diamond, the CFO reports the spend.
     pm-solve                                                                 # the next cycle
     pm-solve --ui                                                   # the hstream dashboard
     pm-solve --builds                         # managers may ask for coding agents (runs code locally)
+    pm-solve --browse                         # ... and for browser agents (browser-use, live websites)
 
 The project is the current directory (``--root``): prompts in ``map/``,
 cycles in ``solve.json``, runs in ``.promptmap/`` (``promptmap docs`` shows them).
@@ -83,7 +84,10 @@ def serve(root: Path, model: str, port: int, open_browser: bool) -> None:
 @click.option("--builds/--no-builds", default=None,
               help="Let managers ask for build workstreams: coding agents that write and RUN code on "
                    "this machine (in builds/). Kept for later cycles; off by default.")
-def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds):
+@click.option("--browse/--no-browse", default=None,
+              help="Let managers ask for browse workstreams: browser-use agents that look things up on "
+                   "live websites (pip install 'promptmap-solve[browse]'). Kept for later cycles; off by default.")
+def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds, browse):
     """Set PROBLEM (if given) and run one cycle; with --ui, open the dashboard."""
     from dotenv import load_dotenv
 
@@ -106,6 +110,8 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds):
         solver.set_budget(budget)
     if builds is not None:
         solver.set_builds(builds)
+    if browse is not None:
+        solver.set_browse(browse)
     if ui:
         serve(root_path, model_name, port, not no_browser)
         return
@@ -117,7 +123,8 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds):
         solver.answer(len(cycles) - 1, [click.prompt(f"  {q}", default="", show_default=False)
                                         for q in cycles[-1]["questions"]])
     click.echo(f"cycle {len(cycles) + 1} · budget ${solver.budget:.4f} · {model_name}"
-               + (" · builds on (coding agents run code here)" if solver.builds else ""))
+               + (" · builds on (coding agents run code here)" if solver.builds else "")
+               + (" · browse on (browser agents)" if solver.browse else ""))
     try:
         c = solver.run_cycle(on_event=lambda who, what: click.echo(f"  {who}: {what}"))
     except RoundError as exc:
@@ -126,9 +133,9 @@ def main(problem, model, budget, root, map_dir, ui, port, no_browser, builds):
     click.echo("Workstreams (spent / allocated):")
     for w in walk(c["workstreams"]):
         indent = "  " * w["depth"]
-        if w.get("kind") == "build":
-            b = w.get("build") or {}
-            click.echo(f"{indent}{w['path']} {w['title']} [build]: ${w['total_spent']:.4f} / ${w['budget']:.4f} "
+        if w.get("kind") in ("build", "browse"):
+            b = w.get(w["kind"]) or {}
+            click.echo(f"{indent}{w['path']} {w['title']} [{w['kind']}]: ${w['total_spent']:.4f} / ${w['budget']:.4f} "
                        f"[{w['status']}] {b.get('folder', w.get('error', ''))}")
             for line in (b.get("output") or "").strip().splitlines()[:8]:
                 click.echo(f"{indent}  | {line}")

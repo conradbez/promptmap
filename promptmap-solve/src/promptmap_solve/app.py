@@ -28,7 +28,7 @@ from hstream import component, hs, wa
 from hstream.components.components import _post_url
 from hstream.context import triggered_by
 
-from promptmap_solve.session import Runner, Solver, find, walk
+from promptmap_solve.session import AGENT_KINDS, Runner, Solver, find, walk
 
 solver = Solver(os.environ.get("PM_SOLVE_ROOT", "."), model=os.environ.get("PM_SOLVE_MODEL") or None)
 runner = Runner.for_root(solver.root)
@@ -90,22 +90,23 @@ def spend_text(w: dict) -> str:
 
 
 def build_children(w: dict) -> list[dict]:
-    """A build workstream's bullets: the agent's answer, its files, its diff (folded), its folder."""
-    b, p = w.get("build") or {}, w["path"]
+    """An agent workstream's bullets: its answer, its files, its diff (folded, builds only), its folder."""
+    b, p = w.get(w.get("kind", "build")) or {}, w["path"]
     sizes = b.get("changes") or {}
     files = "\n".join(f"- `{name}` ({size:,} bytes)" for name, size in sizes.items()) or "_no files_"
     if b.get("deleted"):
         files += "\n" + "\n".join(f"- ~~`{name}`~~ deleted" for name in b["deleted"])
     diff = b.get("diff") or ""
     answer = b.get("output") or "_no answer: it ran out of budget or steps before submitting_"
-    return [
-        {"id": f"bo{p}", "title": "Agent's answer", "text": answer},
-        {"id": f"bf{p}", "title": f"Files ({len(sizes)})", "text": files},
-        {"id": f"bd{p}", "title": "Diff", "collapsed": True,
-         "children": [{"id": f"bd{p}x", "title": "unified diff",
-                       "text": f"```diff\n{diff}\n```" if diff else "_none_"}]},
-        {"id": f"bp{p}", "title": f"Folder: {b.get('folder', '')}  ({b.get('n_calls', 0)} agent calls)"},
-    ]
+    nodes = [{"id": f"bo{p}", "title": "Agent's answer", "text": answer},
+             {"id": f"bf{p}", "title": f"{'Files' if w.get('kind') == 'build' else 'Downloads'} ({len(sizes)})",
+              "text": files}]
+    if w.get("kind") == "build":
+        nodes.append({"id": f"bd{p}", "title": "Diff", "collapsed": True,
+                      "children": [{"id": f"bd{p}x", "title": "unified diff",
+                                    "text": f"```diff\n{diff}\n```" if diff else "_none_"}]})
+    nodes.append({"id": f"bp{p}", "title": f"Folder: {b.get('folder', '')}  ({b.get('n_calls', 0)} agent calls)"})
+    return nodes
 
 
 def ws_node(w: dict) -> dict:
@@ -116,10 +117,10 @@ def ws_node(w: dict) -> dict:
     """
     subs = w.get("children") or []
     count = f" · {len(subs)} sub-workstream{'s' if len(subs) != 1 else ''}" if subs else ""
-    kind = " · build" if w.get("kind") == "build" else ""
+    kind = f" · {w['kind']}" if w.get("kind") in AGENT_KINDS else ""
     node = {"id": f"ws{w['path']}", "title": f'{w["path"]} · {w["title"]}  ({spend_text(w)}{kind}{count})',
             "collapsed": w["depth"] > 1, "children": []}
-    if w["status"] == "done" and w.get("kind") == "build":
+    if w["status"] == "done" and w.get("kind") in AGENT_KINDS:
         node["children"] += [{"id": f"br{w['path']}", "title": "Brief", "text": w.get("brief", "")},
                              *build_children(w)]
     elif w["status"] == "done":
@@ -250,8 +251,8 @@ def spend_drill(self, workstreams: list[dict], key=None, **kwargs):
         subs = w.get("children") or []
         note = (f'own {usd(w.get("spent", 0.0))} + {len(subs)} sub-workstream{"s" if len(subs) != 1 else ""} '
                 f'{usd(w.get("total_spent", 0.0) - w.get("spent", 0.0))}') if subs else "no sub-workstreams"
-        if w.get("kind") == "build":
-            note = f'coding agent: {(w.get("build") or {}).get("n_calls", 0)} calls'
+        if w.get("kind") in AGENT_KINDS:
+            note = f'{AGENT_KINDS[w["kind"]]}: {(w.get(w["kind"]) or {}).get("n_calls", 0)} calls'
         if w.get("unfunded"):
             note += f' · {len(w["unfunded"])} asked for, not funded'
         cards.append((w["path"] if subs else None, card_html(w, note=note), "" if subs else "leaf"))
@@ -316,8 +317,12 @@ with hs.grid():
     budget = hs.number_input("CEO: budget per cycle (USD)", default_value=state["budget"], key="budget")
     builds = hs.checkbox("Builds: managers may ask for coding agents (they run code on this machine, in builds/)",
                          default_value=bool(state.get("builds", False)), key="builds")
+    browse = hs.checkbox("Browse: managers may ask for browser agents (browser-use, on live websites)",
+                         default_value=bool(state.get("browse", False)), key="browse")
 if bool(builds) != bool(state.get("builds", False)):
     solver.set_builds(bool(builds))
+if bool(browse) != bool(state.get("browse", False)):
+    solver.set_browse(bool(browse))
 if problem.strip() != state["problem"]:
     solver.set_problem(problem)
 try:

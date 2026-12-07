@@ -30,6 +30,13 @@ Config keys (each overrides settings.yml's ``browser_use:`` block):
 ``browser_max_steps``     step cap for the agent (default 100).
 ``browser_allowed_domains``  list of domains the browser may visit
                           (``"example.com"``, ``"*.example.org"``).
+``browser_report_usage``  True: the output is ``{"output": text, "files": [...],
+                          "cost": USD, "n_calls": model requests,
+                          "unpriced_calls": requests with no known price}``
+                          instead of plain text, for a caller that budgets the
+                          spend (browser-use calls its LLM itself, so promptmap's
+                          llm_call never sees it).  0 when the result came from
+                          the cache.  Default False.
 
 ``PROMPTMAP_BROWSER_HEADLESS=1`` / ``PROMPTMAP_BROWSER_CLOUD=1`` set the
 defaults from the environment (e.g. headless in CI) below config() and
@@ -61,6 +68,7 @@ CONFIG_KEYS = frozenset({
     "browser_headless",
     "browser_max_steps",
     "browser_allowed_domains",
+    "browser_report_usage",
 })
 
 #: settings.yml block holding project-wide defaults.
@@ -160,6 +168,7 @@ def resolve_options(call: ModelCall) -> dict:
         "headless": None if cloud else headless,
         "max_steps": int(_setting(config, project, "max_steps", default=100)),
         "allowed_domains": list(domains) if domains else None,
+        "report_usage": _flag(config.get("browser_report_usage", False), "browser_report_usage"),
     }
 
 
@@ -178,7 +187,16 @@ async def run_browser_use(rendered: str, call: ModelCall) -> Any:
         f"{rendered}\x00browser_use:{options['llm']}|cloud={options['cloud']}"
         f"|steps={options['max_steps']}|domains={options['allowed_domains']}"
     )
-    return await call.compute(key, compute=lambda: _work(rendered, call, options))
+    ran = []  # set when the browser really runs (not served from the prompt cache)
+
+    async def work():
+        ran.append(True)
+        return await _work(rendered, call, options)
+
+    value = await call.compute(key, compute=work)
+    if options.get("report_usage") and isinstance(value, dict) and not ran:
+        value = {**value, "cost": 0.0, "n_calls": 0, "unpriced_calls": 0}
+    return value
 
 
 async def _work(rendered: str, call: ModelCall, options: dict) -> Any:
@@ -199,6 +217,12 @@ async def _work(rendered: str, call: ModelCall, options: dict) -> Any:
             f"{result.get('error') or 'no answer'}"
         )
     text = result["text"]
+    if options.get("report_usage"):
+        requests = int(result.get("requests") or 0)
+        cost = result.get("cost")
+        return {"output": text, "files": files, "cost": float(cost or 0.0), "n_calls": requests,
+                # browser-use leaves cost_usd None when it knows no price for the model
+                "unpriced_calls": requests if cost is None else 0}
     return Output(text, files=files) if files else text
 
 
@@ -235,10 +259,13 @@ async def _exec_agent(task: str, options: dict, workspace: Path, secrets=None) -
             await agent.close()
         except Exception:
             pass
+    usage = getattr(history, "usage", None) or {}
     return {
         "text": history.final_result(),
         "status": getattr(history, "status", None),
         "error": getattr(history, "error", None),
+        "cost": getattr(history, "cost_usd", None),
+        "requests": usage.get("requests", 0) if isinstance(usage, dict) else 0,
     }
 
 

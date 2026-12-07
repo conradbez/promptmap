@@ -1,6 +1,6 @@
 [project]
 name = "promptmap-solve"
-version = "0.2.9"
+version = "0.3.0"
 description = "pm-solve: work a problem in budgeted cycles: a COO allocates to workstream managers who each run a double diamond, a CFO reports spend; hstream dashboard."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,10 @@ dependencies = [
     "click>=8.1",
     "python-dotenv>=1.0",
 ]
+
+[project.optional-dependencies]
+# Browse workstreams (pm-solve --browse): promptmap's browser_use kind (browser-use needs Python 3.11+).
+browse = ["promptmap-extra-model-kinds[browser]>=0.8.2; python_version >= '3.11'"]
 
 [project.urls]
 Repository = "https://github.com/conradbez/promptmap"
@@ -35,6 +39,7 @@ packages = ["src/promptmap_solve"]
 
 [tool.uv.sources]
 promptmap = { path = "..", editable = true }
+promptmap-extra-model-kinds = { path = "../promptmap-extra-model-kinds", editable = true }
 # hstream-outline is not on PyPI yet: a wheel built from ../../hstream/hstream-outline
 # (a wheel, not the folder, so hstream still comes from PyPI rather than the
 # checkout that folder's own uv sources point at). Rebuild with scripts/vendor_outline.sh.

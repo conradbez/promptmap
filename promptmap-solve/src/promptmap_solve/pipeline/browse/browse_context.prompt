@@ -1,0 +1,14 @@
+{# A browse workstream's brief, for its browser agent. No LLM call. #}
+{{ config(model_type="template") }}
+{% set ws = promptdata("workstream") %}
+{% set manager = promptdata("manager") %}
+You are a browse workstream "{{ ws.title }}" ({{ ws.path }}) in a team working on a problem.
+The CEO's problem: {{ promptdata("problem") }}
+The COO's refined ask for this cycle: {{ promptdata("ask") }}
+{% if manager %}
+You report to the manager of "{{ manager.title }}", who asked for this.
+Their defined problem: {{ manager.problem }}
+Their answer so far: {{ manager.answer }}
+{% endif %}
+
+Your brief: {{ ws.brief }}

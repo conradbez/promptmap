@@ -18,6 +18,10 @@ A pm-solve project: an organisation that works a problem in cycles.
   may ask for a sub-workstream of ``kind: build``, run by promptmap's
   ``coding_agent`` (mini-swe-agent), which writes and runs code in a scratch
   folder within its allocation.  Its files land in ``builds/cycle-<n>/<path>/``.
+- **Browse workstreams** (``map/browse/``, off unless ``browse`` is on): likewise
+  ``kind: browse``, run by promptmap's ``browser_use`` kind (a browser-use agent
+  in a real browser) to look things up on live websites; downloads land in the
+  same ``builds/`` folders.
 - **CFO**: every LLM call goes through a :class:`Meter`, so each workstream's
   spend (its own and its sub-workstreams') is known and reported per cycle.
 
@@ -49,9 +53,14 @@ BUILDS_DIR = "builds"
 #: a coding agent makes many calls.
 MIN_BUILD_RUNS = 3
 BUILD_DIFF_MAX = 20_000  # chars of the build's diff kept in solve.json
+#: Workstream kinds run by an agent instead of a manager's double diamond: the
+#: solve.json key / setting that turns each on, and what the dashboard calls it.
+AGENT_KINDS = {"build": "coding agent", "browse": "browser agent"}
+#: The settings that turn each agent kind on (solve.json keys).
+KIND_SETTING = {"build": "builds", "browse": "browse"}
 
-#: Runs a build workstream: (workstream, promptdata, note) -> {"output", "files": {path: bytes},
-#: "changes": {path: size}, "deleted", "diff", "cost", "n_calls", "unpriced_calls"}.
+#: Runs a build (or browse) workstream: (workstream, promptdata, note) -> {"output",
+#: "files": {path: bytes}, "changes": {path: size}, "deleted", "diff", "cost", "n_calls", "unpriced_calls"}.
 Builder = Callable[[dict, dict, Callable[[str], None]], dict]
 
 #: An LLM backend for :class:`Meter`: prompt -> (text, cost in USD, tokens or None).
@@ -136,7 +145,8 @@ class Solver:
     """The project at *root*: the CEO's problem, its cycles, and the org that runs them."""
 
     def __init__(self, root: str | Path = ".", map_dir: str = "map", model: str | None = None,
-                 backend: Backend | None = None, parallel: int = 3, builder: Builder | None = None) -> None:
+                 backend: Backend | None = None, parallel: int = 3, builder: Builder | None = None,
+                 browser: Builder | None = None) -> None:
         self.ws = Workspace(root, map_dir)
         self.root = self.ws.root
         self.model = model
@@ -146,8 +156,9 @@ class Solver:
         self._save_lock = threading.Lock()
         self.unpriced = 0  # LLM calls in the current cycle with no known price
         self.builder: Builder = builder or self._build
+        self.browser: Builder = browser or self._browse
         self._cycle_no = 0
-        self._builds_on = False
+        self._kinds_on: frozenset[str] = frozenset()
         self._build_names: set[str] = set()
 
     # -- state ------------------------------------------------------------------------------
@@ -191,6 +202,16 @@ class Solver:
         state["builds"] = bool(on)
         self.save(state)
 
+    @property
+    def browse(self) -> bool:
+        """Whether managers may ask for browse workstreams (browser agents on live websites)."""
+        return bool(self.load().get("browse", False))
+
+    def set_browse(self, on: bool) -> None:
+        state = self.load()
+        state["browse"] = bool(on)
+        self.save(state)
+
     def clear(self) -> Path | None:
         """Start over: the problem, cycles and answers go; the budget stays.
 
@@ -203,7 +224,8 @@ class Solver:
             backup = self.root / f"solve.{time.strftime('%Y%m%d-%H%M%S')}.json"
             backup.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         self.save({"problem": "", "budget": state["budget"], "cycles": [], "version": STATE_VERSION,
-                   "builds": state.get("builds", False), "generation": state.get("generation", 0) + 1})
+                   "builds": state.get("builds", False), "browse": state.get("browse", False),
+                   "generation": state.get("generation", 0) + 1})
         return backup
 
     def set_problem(self, problem: str) -> None:
@@ -298,7 +320,7 @@ class Solver:
         state = self.load()
         self.unpriced = 0
         self._cycle_no = len(state["cycles"]) + 1
-        self._builds_on = bool(state.get("builds", False))
+        self._kinds_on = frozenset(k for k, key in KIND_SETTING.items() if state.get(key))
         self._build_names = set()
         problem, budget = state["problem"], float(state["budget"])
         if not problem:
@@ -313,7 +335,7 @@ class Solver:
         plan = [w for w in (out["allocate"] or {}).get("workstreams", []) if isinstance(w, dict)]
         # Keep back what the COO's own report will cost (about what allocating cost).
         to_share = max(budget - 2 * coo_cost, 0.0)
-        workstreams = self._fund(plan, to_share, parent_path="", parent_title=None, depth=1, builds=False)
+        workstreams = self._fund(plan, to_share, parent_path="", parent_title=None, depth=1)
         coo["allocated"] = [{"title": w["title"], "budget": w["budget"]} for w in workstreams]
 
         ctx = {**base, "ask": coo["ask"]}
@@ -342,10 +364,11 @@ class Solver:
 
     @staticmethod
     def _fund(plan: list[dict], amount: float, parent_path: str, parent_title: str | None,
-              depth: int, builds: bool = False) -> list[dict]:
+              depth: int, kinds: frozenset[str] = frozenset()) -> list[dict]:
         """Workstreams from a plan of {title, brief, share, kind}: each gets its share of *amount*.
 
-        ``kind`` is ``build`` only when *builds* is on and the item asks for it, else ``think``.
+        ``kind`` is what the item asks for when it is one of *kinds* (the agent kinds
+        turned on), else ``think``.
         """
         shares = [max(float(p.get("share") or 0), 0.0) for p in plan]
         if not sum(shares):
@@ -360,7 +383,7 @@ class Solver:
                 "parent": parent_title,
                 "depth": depth,
                 "budget": amount * share / total,
-                "kind": "build" if builds and str(p.get("kind") or "").strip().lower() == "build" else "think",
+                "kind": kind if (kind := str(p.get("kind") or "").strip().lower()) in kinds else "think",
                 "spent": 0.0, "total_spent": 0.0,
                 "status": "planned",
                 "children": [], "unfunded": [],
@@ -381,14 +404,15 @@ class Solver:
             w["status"] = "unfunded"
             note(who, "no budget: skipped")
             return
-        if w.get("kind") == "build":
-            self._run_build(w, ctx, note)
+        if w.get("kind") in AGENT_KINDS:
+            self._run_agent(w, ctx, note)
             return
         w["status"] = "running"
         brief = {k: w[k] for k in ("path", "title", "brief", "parent", "budget")}
         brief["can_delegate"] = w["depth"] < MAX_DEPTH
-        # Its sub-workstreams are leaves (MAX_DEPTH 2), so a build is always one of those.
-        brief["can_build"] = brief["can_delegate"] and self._builds_on
+        # Its sub-workstreams are leaves (MAX_DEPTH 2), so an agent is always one of those.
+        kinds = self._kinds_on if brief["can_delegate"] else frozenset()
+        brief["can_build"], brief["can_browse"] = "build" in kinds, "browse" in kinds
         try:
             out, cost = self._run(["deliver"], {**ctx, "workstream": brief}, lambda m: note(who, m))
         except RoundError as exc:
@@ -407,10 +431,11 @@ class Solver:
             n = min(len(asks), int(left // cost)) if cost > 0 else len(asks)
             funded, unfunded = asks[:n], asks[n:]
             while True:
-                kids = self._fund(funded, left, w["path"], w["title"], w["depth"] + 1, brief["can_build"])
-                # A build too small to be worth running goes unfunded (the smallest first),
+                kids = self._fund(funded, left, w["path"], w["title"], w["depth"] + 1, kinds)
+                # An agent too small to be worth running goes unfunded (the smallest first),
                 # which raises the others' share.
-                short = [i for i, k in enumerate(kids) if k["kind"] == "build" and k["budget"] < MIN_BUILD_RUNS * cost]
+                short = [i for i, k in enumerate(kids)
+                         if k["kind"] in AGENT_KINDS and k["budget"] < MIN_BUILD_RUNS * cost]
                 if not short:
                     break
                 unfunded.insert(0, funded.pop(min(short, key=lambda i: kids[i]["budget"])))
@@ -426,16 +451,20 @@ class Solver:
         w["total_spent"] = w["spent"] + sum(c["total_spent"] for c in w["children"])
         note(who, f"done (${w['total_spent']:.4f} of ${w['budget']:.4f})")
 
-    # -- build workstreams ------------------------------------------------------------------
+    # -- agent workstreams (build, browse) ---------------------------------------------------
 
-    def _run_build(self, w: dict, ctx: dict, note: Callable[[str, str], None]) -> None:
-        """Run a build workstream's coding agent; its files go to builds/cycle-<n>/<path>/."""
-        who = f"{w['path']} {w['title']}"
+    def _run_agent(self, w: dict, ctx: dict, note: Callable[[str, str], None]) -> None:
+        """Run a build (coding agent) or browse (browser agent) workstream.
+
+        Its files go to builds/cycle-<n>/<path>/; what it did is stored under ``w[kind]``.
+        """
+        who, kind = f"{w['path']} {w['title']}", w["kind"]
         w["status"] = "running"
-        note(who, "coding agent building")
+        note(who, "coding agent building" if kind == "build" else "browser agent browsing")
+        run = self.builder if kind == "build" else self.browser
         try:
-            out = self.builder(w, ctx, lambda m: note(who, m))
-        except Exception as exc:  # noqa: BLE001 — a failed build fails only this workstream
+            out = run(w, ctx, lambda m: note(who, m))
+        except Exception as exc:  # noqa: BLE001 — a failed agent fails only this workstream
             w["status"], w["error"] = "failed", str(exc)
             note(who, f"failed: {exc}")
             return
@@ -454,7 +483,7 @@ class Solver:
         if len(diff) > BUILD_DIFF_MAX:
             diff = diff[:BUILD_DIFF_MAX] + f"\n… (diff cut at {BUILD_DIFF_MAX} characters)\n"
         output = out.get("output", "")
-        w["build"] = {
+        w[kind] = {
             "output": output if isinstance(output, str) else json.dumps(output),
             "changes": dict(out.get("changes") or {}),
             "deleted": list(out.get("deleted") or []),
@@ -468,11 +497,11 @@ class Solver:
         w["status"] = "done"
         note(who, f"done (${w['total_spent']:.4f} of ${w['budget']:.4f})")
 
-    def _build_name(self, title: str, path: str) -> str:
-        """The promptmap model name for a build: by title, so a later cycle's build of the
+    def _build_name(self, title: str, path: str, prefix: str = "build") -> str:
+        """The promptmap model name for an agent: by title, so a later cycle's build of the
         same title continues from this one's files (coding_agent's warm start)."""
-        slug = "".join(ch if ch.isalnum() else "_" for ch in title.lower()).strip("_")[:40] or "build"
-        name = f"build_{slug}"
+        slug = "".join(ch if ch.isalnum() else "_" for ch in title.lower()).strip("_")[:40] or prefix
+        name = f"{prefix}_{slug}"
         with self._save_lock:
             if name in self._build_names:  # two builds of one title in a cycle: keep them apart
                 name = f"{name}_{path.replace('.', '_')}"
@@ -514,15 +543,51 @@ class Solver:
             "unpriced_calls": int(r.get("unpriced_calls") or 0),
         }
 
+    def _browse(self, w: dict, ctx: dict, on_model: Callable[[str], None]) -> dict:
+        """The real browser: map/browse/'s prompts, run as promptmap's ``browser_use`` kind.
+
+        pm-solve adds ``config(browser_report_usage=true)`` after yours, so the run reports
+        what it cost (browser-use calls its LLM itself: the Meter never sees it).
+        browser-use has no cost limit; ``browser_max_steps`` in browse.prompt is the stop.
+        """
+        browse_dir = self.root / self.ws.map_dir / "browse"
+        context_src = (browse_dir / "browse_context.prompt").read_text(encoding="utf-8")
+        browse_src = (browse_dir / "browse.prompt").read_text(encoding="utf-8")
+        name = self._build_name(w["title"], w["path"], prefix="browse")
+        extra: dict[str, Any] = {"browser_report_usage": True}
+        if self.model:
+            extra["browser_model"] = self.model
+        browse_src += "\n{{ config(" + ", ".join(f"{k}={json.dumps(v)}" for k, v in extra.items()) + ") }}\n"
+        brief = {k: w[k] for k in ("path", "title", "brief", "parent", "budget")}
+        out, meter_cost = self._run([name], {**ctx, "workstream": brief},
+                                    on_model, models={"browse_context": context_src, name: browse_src})
+        r = out[name] if isinstance(out.get(name), dict) else {"output": str(out.get(name) or "")}
+        files: dict[str, bytes] = {}
+        for item in r.get("files") or []:
+            if hasattr(item, "entries"):  # a downloaded folder
+                files.update({f"{item.name}/{p}": f.read_bytes() for p, f in item.entries.items()})
+            else:
+                files[item.name] = item.read_bytes()
+        return {
+            "output": r.get("output", ""),
+            "files": files,
+            "changes": {p: len(b) for p, b in files.items()},
+            "cost": float(r.get("cost") or 0.0) + meter_cost,
+            "n_calls": int(r.get("n_calls") or 0),
+            "unpriced_calls": int(r.get("unpriced_calls") or 0),
+        }
+
 
 def _results_text(workstreams: list[dict], indent: str = "") -> str:
     lines = []
     for w in workstreams:
-        if w.get("kind") == "build":
-            b = w.get("build") or {}
+        if w.get("kind") in AGENT_KINDS:
+            kind = w["kind"]
+            b = w.get(kind) or {}
             files = ", ".join(b.get("changes") or {}) or "none"
-            lines.append(f"{indent}- {w['path']} {w['title']} [build, {w['status']}]: brief: {w['brief']} "
-                         f"built in {b.get('folder', '-')} (files: {files}); agent's answer: "
+            made = "built in" if kind == "build" else "downloads in"
+            lines.append(f"{indent}- {w['path']} {w['title']} [{kind}, {w['status']}]: brief: {w['brief']} "
+                         f"{made} {b.get('folder', '-')} (files: {files}); agent's answer: "
                          f"{(b.get('output') or w.get('error', ''))[:3000]}")
             continue
         d = w.get("deliver") or {}
@@ -604,4 +669,4 @@ class Runner:
 
 
 __all__ = ["Solver", "Runner", "Meter", "RoundError", "litellm_backend", "fixed_cost", "walk", "find",
-           "PIPELINE", "MAX_DEPTH", "WS_STAGES", "BUILDS_DIR", "MIN_BUILD_RUNS", "Builder"]
+           "PIPELINE", "MAX_DEPTH", "WS_STAGES", "BUILDS_DIR", "MIN_BUILD_RUNS", "Builder", "AGENT_KINDS"]

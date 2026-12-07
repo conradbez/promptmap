@@ -49,7 +49,7 @@ SETTINGS = {
 def test_defaults_are_local_visible_and_settings_model(tmp_path):
     opts = resolve_options(_call(_project(tmp_path, SETTINGS)))
     assert opts == {"llm": "anthropic:claude-sonnet-x", "cloud": False, "headless": False,
-                    "max_steps": 100, "allowed_domains": None}
+                    "max_steps": 100, "allowed_domains": None, "report_usage": False}
 
 
 def test_config_switches_to_headless_and_cloud(tmp_path):
@@ -148,3 +148,33 @@ def test_unfinished_run_fails_the_model(monkeypatch):
     monkeypatch.setattr(browser_use_exec, "_exec_agent", fake)
     _, _, results = run_models({"shop": '{{ config(model_type="browser_use") }}Buy milk'})
     assert "no key" in (results["shop"].error or "")
+
+
+def test_report_usage_returns_the_spend_and_zero_from_the_cache(monkeypatch):
+    calls = []
+
+    async def fake(task, options, workspace, secrets=None):
+        calls.append(task)
+        (workspace / "downloads").mkdir()
+        (workspace / "downloads" / "prices.csv").write_text("a,1")
+        return {"text": "found it", "status": "completed", "error": None, "cost": 0.012, "requests": 6}
+
+    monkeypatch.setattr(browser_use_exec, "_exec_agent", fake)
+    models = {"shop": '{{ config(model_type="browser_use", browser_report_usage=True) }}Find prices'}
+    storage, _, results = run_models(models)
+    out = results["shop"].value
+    assert out["output"] == "found it" and out["cost"] == pytest.approx(0.012)
+    assert out["n_calls"] == 6 and out["unpriced_calls"] == 0
+    assert [f.name for f in out["files"]] == ["prices.csv"]
+    _, _, again = run_models(models, storage=storage)
+    assert len(calls) == 1 and again["shop"].value["cost"] == 0 and again["shop"].value["n_calls"] == 0
+
+
+def test_report_usage_counts_unpriced_requests(monkeypatch):
+    async def fake(task, options, workspace, secrets=None):
+        return {"text": "ok", "status": "completed", "error": None, "cost": None, "requests": 4}
+
+    monkeypatch.setattr(browser_use_exec, "_exec_agent", fake)
+    _, _, results = run_models({"shop": '{{ config(model_type="browser_use", browser_report_usage=True) }}x'})
+    out = results["shop"].value
+    assert out["cost"] == 0 and out["n_calls"] == 4 and out["unpriced_calls"] == 4

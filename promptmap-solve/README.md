@@ -56,6 +56,7 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 | `map/workstream/deliver.prompt` | manager | answer, next action, sub-workstreams to fund |
 | `map/coo/summary.prompt` | COO | the cycle's answer, actions, 3 questions |
 | `map/build/build_context.prompt`, `build.prompt` | build workstream | a coding agent's brief; it writes and runs code (only with `--builds`) |
+| `map/browse/browse_context.prompt`, `browse.prompt` | browse workstream | a browser agent's brief; it looks things up on live websites (only with `--browse`) |
 
 ## Budget rules
 
@@ -93,6 +94,28 @@ scratch folder:
 - A later cycle's build with the same title continues from the earlier build's files
   (coding_agent's warm start) instead of starting empty.
 - The COO's report sees each build's answer and folder, so it can cite what was built.
+
+## Browse workstreams (browser agents)
+
+With browse on (`pm-solve --browse`, or the **Browse** box; needs
+`pip install 'promptmap-solve[browse]'`, Python 3.11+, and Chrome or Chromium), a manager
+may also ask for `"kind": "browse"`: promptmap's `browser_use` kind runs a
+[browser-use](https://github.com/browser-use/browser-use) agent in a real browser, on the
+project's model, to find facts on live websites (prices, listings, council rules).
+
+- Headless by default, read only (the prompt tells it not to log in, buy or submit
+  forms), at most 20 steps (`browser_max_steps` in `browse.prompt`). browser-use has no
+  cost limit, so the step cap is the stop. Set `browser_headless=False` to watch it.
+- Search engines usually block automated browsers with a CAPTCHA; the prompt sends the
+  agent straight to the site that should hold the answer.
+- Funding works like builds (at least 3 times the manager's own run). Downloads land in
+  `builds/cycle-<n>/<path>/`; its answer goes to the COO's report.
+- Spend: pm-solve adds `config(browser_report_usage=true)`, so the run reports browser-use's
+  own `cost_usd` and request count. A model browser-use has no price for (DeepSeek on
+  OpenRouter, for one) counts its calls as unpriced in the CFO warning.
+- Projects made before pm-solve 0.3.0 keep their old `map/workstream/deliver.prompt`
+  (pm-solve never overwrites your prompts): delete it to get the version that offers
+  `browse`.
 
 ## The dashboard
 

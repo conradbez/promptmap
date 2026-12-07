@@ -317,3 +317,60 @@ def test_the_real_builder_runs_the_coding_agent_within_the_allocation(tmp_path, 
     # Each agent's cost limit is its build's allocation.
     budgets = sorted(t["children"][0]["budget"] for t in c["workstreams"])
     assert sorted(seen["limits"]) == pytest.approx(budgets, rel=1e-4)
+
+
+# -- browse workstreams --------------------------------------------------------------------------
+
+BROWSE_SUBS = [{"title": "council permits", "brief": "find Perth's footpath vending rules", "share": 0.6,
+                "kind": "browse"},
+               {"title": "cafe count", "brief": "count cafes", "share": 0.4, "kind": "build"}]
+
+
+def test_a_manager_can_delegate_a_browse(tmp_path):
+    browser = FakeBuilder(cost=0.02)
+    builder = FakeBuilder(cost=0.05)
+    org = FakeOrg(subs=BROWSE_SUBS)
+    s = Solver(tmp_path, backend=fixed_cost(org, COST), builder=builder, browser=browser)
+    s.set_problem("p")
+    s.set_budget(1.0)
+    s.set_browse(True)  # builds stay off: the build ask becomes a think workstream
+    c = s.run_cycle()
+    browse, other = c["workstreams"][0]["children"]
+    assert browse["kind"] == "browse" and browse["status"] == "done" and other["kind"] == "think"
+    assert len(browser.calls) == 2 and builder.calls == []
+    assert browse["spent"] == pytest.approx(0.02) and "browse" in browse and "build" not in browse
+    assert (tmp_path / browse["browse"]["folder"] / "count.py").exists()
+    delivers = [p for p in org.prompts if '"delegate"' in p and "You may delegate" in p]
+    assert all('"browse"' in p and '"build"' not in p for p in delivers)
+    summary = next(p for p in org.prompts if "reporting to the CEO" in p)
+    assert "[browse, done]" in summary
+
+
+def test_the_real_browser_reports_its_spend(tmp_path, monkeypatch):
+    """map/browse/ through promptmap's browser_use kind, with browser-use itself stubbed."""
+    from promptmap_extra_model_kinds import browser_use_exec
+
+    seen = []
+
+    async def fake(task, options, workspace, secrets=None):
+        seen.append((task, options))
+        (workspace / "downloads").mkdir()
+        (workspace / "downloads" / "rules.pdf").write_bytes(b"%PDF rules")
+        return {"text": "Permit needed: https://perth.wa.gov.au", "status": "completed", "error": None,
+                "cost": 0.004, "requests": 5}
+
+    monkeypatch.setattr(browser_use_exec, "_exec_agent", fake)
+    s = Solver(tmp_path, backend=fixed_cost(FakeOrg(subs=[BROWSE_SUBS[0]]), COST), parallel=1,
+               model="openrouter/deepseek/deepseek-v4.1-flash-1017")
+    s.set_problem("p")
+    s.set_budget(1.0)
+    s.set_browse(True)
+    c = s.run_cycle()
+    w = c["workstreams"][0]["children"][0]
+    assert w["status"] == "done", w.get("error")
+    assert w["browse"]["output"].startswith("Permit needed") and w["browse"]["n_calls"] == 5
+    assert w["spent"] == pytest.approx(0.004) and w["browse"]["changes"] == {"rules.pdf": 10}
+    assert (tmp_path / w["browse"]["folder"] / "rules.pdf").read_bytes() == b"%PDF rules"
+    task, options = seen[0]
+    assert "find Perth's footpath vending rules" in task and options["headless"] is True
+    assert options["llm"] == "openrouter:deepseek/deepseek-v4.1-flash-1017" and options["max_steps"] == 20

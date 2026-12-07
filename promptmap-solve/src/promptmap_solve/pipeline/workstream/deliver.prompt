@@ -14,19 +14,22 @@ concrete action.
 You may delegate: list 0 to 3 sub-workstreams for parts that need more digging
 than you could do here, each with a share of what is left of your budget (shares
 add up to 1). Delegate only when it is worth the spend; an empty list is fine.
-{% if ws.can_build %}
-Each sub-workstream has a "kind": "think" (default: it researches and reasons, like
-you) or "build": a coding agent writes and runs code. Use "build" only when the
-brief needs code that runs (a data pull, a calculation, a prototype), and say in
-the brief what done is (a file, a number printed, tests passing). A build costs
-several times a "think" workstream.
+{% if ws.can_build or ws.can_browse %}
+Each sub-workstream has a "kind": "think" (default: it researches and reasons, like you){% if ws.can_build %},
+or "build": a coding agent writes and runs code. Use "build" only when the brief needs
+code that runs (a data pull, a calculation, a prototype), and say in the brief what
+done is (a file, a number printed, tests passing){% endif %}{% if ws.can_browse %},
+or "browse": a browser agent looks things up on live websites. Use "browse" only when
+the brief needs facts from the web (prices, listings, registers, a competitor's site),
+and say in the brief what to find and where to look{% endif %}.
+An agent costs several times a "think" workstream.
 {% endif %}
 {% else %}
 You cannot delegate further: return an empty "delegate" list.
 {% endif %}
 
 Return only JSON:
-{% if ws.can_build %}
+{% if ws.can_build or ws.can_browse %}
 {"answer": "2-4 sentences", "next_action": "one concrete step", "delegate": [{"title": "short name", "brief": "what to find out", "share": 0.5, "kind": "think"}]}
 {% else %}
 {"answer": "2-4 sentences", "next_action": "one concrete step", "delegate": [{"title": "short name", "brief": "what to find out", "share": 0.5}]}

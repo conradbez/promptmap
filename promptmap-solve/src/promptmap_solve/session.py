@@ -27,6 +27,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
@@ -162,6 +163,21 @@ class Solver:
     @property
     def cycles(self) -> list[dict[str, Any]]:
         return self.load()["cycles"]
+
+    def clear(self) -> Path | None:
+        """Start over: the problem, cycles and answers go; the budget stays.
+
+        The old state is kept as ``solve.<time>.json`` (None when there was nothing to keep).
+        ``generation`` goes up by one, so the dashboard's boxes get fresh keys.
+        """
+        state = self.load()
+        backup = None
+        if state["problem"] or state["cycles"]:
+            backup = self.root / f"solve.{time.strftime('%Y%m%d-%H%M%S')}.json"
+            backup.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        self.save({"problem": "", "budget": state["budget"], "cycles": [], "version": STATE_VERSION,
+                   "generation": state.get("generation", 0) + 1})
+        return backup
 
     def set_problem(self, problem: str) -> None:
         """Change the problem.  Earlier cycles stay: they become context for the new wording."""

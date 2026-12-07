@@ -115,6 +115,20 @@ def test_next_cycle_sees_answers_and_actions(tmp_path):
     assert "do the thing" in refine and "B2B only" in refine and "call Bob" in refine
 
 
+def test_clear_starts_over_and_keeps_a_copy(tmp_path):
+    s = Solver(tmp_path, backend=fixed_cost(FakeOrg(), COST))
+    s.set_problem("customers churn after a month")
+    s.set_budget(0.05)
+    s.run_cycle()
+    backup = s.clear()
+    assert s.problem == "" and s.cycles == [] and s.budget == 0.05
+    assert s.load()["generation"] == 1
+    kept = json.loads(backup.read_text())
+    assert kept["problem"] == "customers churn after a month" and len(kept["cycles"]) == 1
+    assert s.clear() is None  # nothing left to keep
+    assert s.load()["generation"] == 2
+
+
 def test_pipeline_files_are_not_overwritten(tmp_path):
     s = Solver(tmp_path)
     s.ensure_pipeline()

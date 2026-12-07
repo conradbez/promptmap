@@ -22,6 +22,7 @@ import os
 
 from hstream import component, hs, wa
 from hstream.components.components import _post_url
+from hstream.context import triggered_by
 
 from promptmap_solve.session import Runner, Solver, find, walk
 
@@ -37,7 +38,7 @@ def usd(x: float) -> str:
 hs.page_asset("""<style>
 main.container, .container { max-width: 1500px; }
 body { padding: 1rem 2rem; }
-.ps-head { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; }
+.ps-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; }\n.ps-head > div:first-child { display:flex; align-items:baseline; gap:1rem; flex:1; flex-wrap:wrap; }\n.ps-problem { margin-bottom:1rem; }\n.ps-problem wa-textarea::part(textarea) { max-height:50vh; overflow-y:auto; }\n.ps-clear { width:auto; margin:0; padding:.3rem .9rem; font-size:.85rem; }
 .ps-row { display:grid; grid-template-columns: 1fr 2.4fr 1fr; gap:.75rem; margin: 1rem 0; align-items:start; }
 .ps-col { border:1px solid var(--pico-muted-border-color); border-radius:10px; padding:.75rem 1rem;
           background: var(--pico-card-background-color); }
@@ -154,6 +155,19 @@ def card_html(w: dict, title: str | None = None, spent: float | None = None, not
 
 
 @component
+def clear_button(self, busy: bool = False, key=None, **kwargs):
+    """Top-right "Clear": True only in the run its click started (like hs.button)."""
+    attrs = [("type", "button"), ("class", "outline secondary ps-clear"), ("hx-post", _post_url(key, 1)),
+             ("hx-confirm", "Clear the problem, every cycle and your answers? "
+                            "A copy is kept as solve.<time>.json; the budget stays.")]
+    if busy:
+        attrs += [("disabled", "disabled"), ("title", "A cycle is running")]
+    with self.tag("button", *attrs):
+        self.text("Clear")
+    return lambda _: triggered_by() == key
+
+
+@component
 def spend_drill(self, workstreams: list[dict], key=None, **kwargs):
     """Spend cards for one level of the workstream tree; double-click a card to open it."""
     focus = find(workstreams, kwargs.get("value") or "") if kwargs.get("value") not in (None, "", "top") else None
@@ -222,12 +236,23 @@ def cfo_view(c: dict, index: int, cycles: list[dict]) -> None:
 state = solver.load()
 cycles = state["cycles"]
 total = sum(c["spend"]["total"] for c in cycles)
-hs.markdown(f'<div class="ps-head"><h2>pm-solve</h2><small>{esc(solver.model or "")} · {esc(str(solver.root))} · '
-            f'{len(cycles)} cycle{"s" if len(cycles) != 1 else ""} · {usd(total)} spent</small></div>')
+gen = state.get("generation", 0)
+with hs.html("div", klass="ps-head"):
+    hs.markdown(f'<h2>pm-solve</h2><small>{esc(solver.model or "")} · {esc(str(solver.root))} · '
+                f'{len(cycles)} cycle{"s" if len(cycles) != 1 else ""} · {usd(total)} spent</small>')
+    if hs.clear_button(busy=runner.running, key="clear") and not runner.running:
+        solver.clear()
+        hs.markdown("<script>location.reload()</script>")
+        state = solver.load()
+        cycles, gen = state["cycles"], state["generation"]
 
-problem = wa.textarea("CEO: problem", default_value=state["problem"], rows=5, resize="auto",
-                       placeholder="Describe the problem to solve: context, what you have tried, what done looks like…",
-                       key="problem")
+first_line = (state["problem"].splitlines() or [""])[0]
+summary = "CEO: problem" + (f" · {first_line[:90]}{'…' if len(first_line) > 90 else ''}" if first_line else "")
+# Folds like the outline: <wa-details> keeps its open state across reruns (a custom element).
+with wa.details(summary=summary, open=not cycles, klass="ps-problem"):
+    problem = wa.textarea(None, default_value=state["problem"], rows=5, resize="auto",
+                          placeholder="Describe the problem to solve: context, what you have tried, what done looks like…",
+                          key=f"problem_{gen}")
 with hs.grid():
     budget = hs.number_input("CEO: budget per cycle (USD)", default_value=state["budget"], key="budget")
 if problem.strip() != state["problem"]:
@@ -246,7 +271,7 @@ if not cycles:
 else:
     labels = [f"Cycle {i + 1}" for i in range(len(cycles))]
     with hs.grid():
-        pick = hs.select_box(labels, default_value=labels[-1], title="Cycle", key=f"cycle_{len(cycles)}")
+        pick = hs.select_box(labels, default_value=labels[-1], title="Cycle", key=f"cycle_{gen}_{len(cycles)}")
         view = hs.select_box(["COO view", "CFO view"], default_value="COO view", title="View", key="view")
     view_cycle = labels.index(pick)
     if view == "CFO view":
@@ -261,7 +286,7 @@ if view_cycle is not None:
     with hs.html("section", klass="ps-qs"):
         hs.markdown(f"#### 3 questions for the CEO (cycle {view_cycle + 1})")
         for i, q in enumerate(c.get("questions", [])):
-            answers.append(wa.textarea(q, default_value=given.get(q, ""), rows=2, resize="auto", key=f"a_{view_cycle}_{i}"))
+            answers.append(wa.textarea(q, default_value=given.get(q, ""), rows=2, resize="auto", key=f"a_{gen}_{view_cycle}_{i}"))
         if view_cycle != len(cycles) - 1:
             hs.markdown("<small>Answers to an earlier cycle count from the next cycle you run.</small>")
 

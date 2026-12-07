@@ -154,6 +154,33 @@ def card_html(w: dict, title: str | None = None, spent: float | None = None, not
             f'<b>{usd(spent)}</b> <small>of {usd(budget)} allocated</small><br><small>{note}</small>')
 
 
+PROBLEM_FOLD_JS = """<script>
+(function () {
+  if (window.psProblemFold) return;
+  window.psProblemFold = true;
+  function apply() {
+    document.querySelectorAll('wa-details.ps-problem').forEach(function (d) {
+      var saved = localStorage.getItem(d.dataset.foldKey);
+      var open = saved === null ? d.dataset.defaultOpen === '1' : saved === '1';
+      if (d.open !== open) d.open = open;
+    });
+  }
+  function remember(evt) {
+    var d = evt.target;
+    if (!d.matches || !d.matches('wa-details.ps-problem')) return;
+    localStorage.setItem(d.dataset.foldKey, evt.type === 'wa-show' ? '1' : '0');
+  }
+  document.addEventListener('wa-show', remember);
+  document.addEventListener('wa-hide', remember);
+  document.addEventListener('DOMContentLoaded', apply);
+  ['htmx:after:swap', 'htmx:afterSwap', 'htmx:after:settle'].forEach(function (e) {
+    document.addEventListener(e, apply);
+  });
+  apply();
+})();
+</script>"""
+
+
 @component
 def clear_button(self, busy: bool = False, key=None, **kwargs):
     """Top-right "Clear": True only in the run its click started (like hs.button)."""
@@ -248,8 +275,11 @@ with hs.html("div", klass="ps-head"):
 
 first_line = (state["problem"].splitlines() or [""])[0]
 summary = "CEO: problem" + (f" · {first_line[:90]}{'…' if len(first_line) > 90 else ''}" if first_line else "")
-# Folds like the outline: <wa-details> keeps its open state across reruns (a custom element).
-with wa.details(summary=summary, open=not cycles, klass="ps-problem"):
+# Open/closed is the CEO's choice, kept in localStorage per project: the page reloads in full
+# while a cycle runs, so a server-side default would re-open it every 3 s.
+hs.page_asset(PROBLEM_FOLD_JS)
+with wa.details(summary=summary, klass="ps-problem", data_fold_key=f"pm-solve:problem-open:{solver.root}",
+                data_default_open="1" if not state["problem"] else "0"):
     problem = wa.textarea(None, default_value=state["problem"], rows=5, resize="auto",
                           placeholder="Describe the problem to solve: context, what you have tried, what done looks like…",
                           key=f"problem_{gen}")

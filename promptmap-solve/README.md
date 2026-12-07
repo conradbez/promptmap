@@ -71,7 +71,7 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 ## The dashboard
 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
-you are the CEO: the problem (a Web Awesome `<wa-textarea>` in a foldable `<wa-details>`;
+you are the CEO: the problem (a Web Awesome `<wa-textarea>` in a foldable `<wa-details>` that remembers open or closed in your browser;
 it grows with the text) and the budget per cycle. **Clear** (top
 right) starts over: it wipes the problem, every cycle and your answers, keeps the budget,
 and saves the old state as `solve.<time>.json`. Pick a cycle and a view:

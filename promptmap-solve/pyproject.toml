@@ -1,6 +1,6 @@
 [project]
 name = "promptmap-solve"
-version = "0.2.6"
+version = "0.2.7"
 description = "pm-solve: work a problem in budgeted cycles: a COO allocates to workstream managers who each run a double diamond, a CFO reports spend; hstream dashboard."
 readme = "README.md"
 requires-python = ">=3.10"

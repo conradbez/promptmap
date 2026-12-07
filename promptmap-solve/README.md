@@ -115,8 +115,9 @@ and saves the old state as `solve.<time>.json`. Pick a cycle and a view:
   breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.
 
 Below the views are the three questions for the CEO. "Save answers & run next cycle"
-starts the cycle in the background. The page shows who is working on what and reloads
-when the cycle is done.
+starts the cycle in the background. The page shows who is working on what and updates
+in place every 3 s (an htmx poll that hstream morphs into the page, so no flash and no
+lost scroll or folds) until the cycle is done.
 
 Cycles and your answers are kept in `solve.json`, and every run is in `.promptmap/`
 (`promptmap docs` shows the rendered prompts and outputs). The prompts are copied into

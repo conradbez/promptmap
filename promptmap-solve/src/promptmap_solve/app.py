@@ -16,7 +16,7 @@ shows the agent's answer, the files it made, its diff and its folder under
 Reads and writes the project in ``$PM_SOLVE_ROOT`` through :class:`Solver`, so
 ``solve.json`` and ``map/`` stay the source of truth.  Each interaction reruns
 this script; a cycle runs in a background thread (:class:`Runner`) and the page
-reloads every 3 s until it is done.
+re-renders in place (htmx poll, no full reload) every 3 s until it is done.
 """
 
 from __future__ import annotations
@@ -355,12 +355,18 @@ if view_cycle is not None:
 
 
 def show_progress() -> None:
-    """While a cycle runs: who is doing what, and reload in 3 s to look again."""
+    """While a cycle runs: who is doing what, and look again in 3 s.
+
+    The look again is an htmx post every 3 s (like any click): hstream reruns this
+    script and morphs #hs-app in place, so the page does not flash the way a full
+    reload does, and folds, scroll and half-typed answers stay.  When the cycle is
+    done this element is gone and the polling stops.
+    """
     busy = "".join(f"<li><b>{esc(who)}</b>: {esc(what)}</li>" for who, what in list(runner.active.items()))
     done = sum(1 for _, what in list(runner.log) if what.startswith("done"))
     status.markdown(f"<article>Running cycle {len(cycles) + 1} · {done} finished"
                     f"<ul>{busy or '<li>starting…</li>'}</ul></article>"
-                    "<script>setTimeout(() => location.reload(), 3000)</script>")
+                    f'<div hidden hx-post="{_post_url("ps_tick", "1")}" hx-trigger="every 3s"></div>')
 
 
 if runner.running:

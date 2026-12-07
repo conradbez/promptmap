@@ -1,6 +1,6 @@
 # Feature: build workstreams (coding agents in pm-solve)
 
-Status: **spec, not started.** bd issue: `prompt-build-tool-for-LLMs-qjm`.
+Status: **done in pm-solve 0.2.8 / promptmap 0.9.14** (continuing a build by title comes free from coding_agent's warm start; `"continues"` not added). bd issue: `prompt-build-tool-for-LLMs-qjm`.
 Written 2026-12-07 against pm-solve 0.2.7 / promptmap's `coding_agent` model kind.
 
 ## Why

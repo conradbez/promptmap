@@ -38,6 +38,8 @@ Output::
      "sum_of_changes": {"ast_summary": [...], "unified_diff": "..."} — result vs input,
      "cache":   "hit" | "replay" | "merged" | "warm" | "miss",
      "merged_by": {path: "git" | "llm"} — when files were merged,
+     "cost", "n_calls", "unpriced_calls": what the agent's own LLM calls cost
+                — 0 when nothing ran (a hit, a replay, a memoised result),
      ...the agent kind's "logs" and "time_run" on a miss}
 
 so the next ``coding_agent`` takes ``inherit_coding_folder="this_model"``.
@@ -878,7 +880,12 @@ def _previous_sum(last: Last) -> dict:
 def _finish(call, last: Last, base: Dir, verdict: str, changes, deleted, **extra) -> dict:
     deleted = sorted(p for p in deleted if p in base.entries)
     result = apply_changes(base, changes, deleted)
-    return {**_shape(call, last.answer, base, result, changes, deleted, verdict), **extra}
+    return {**_shape(call, last.answer, base, result, changes, deleted, verdict), **NO_SPEND, **extra}
+
+
+#: The agent's spend on a reused result (``hit`` / ``replay`` / memoised): no
+#: agent calls.  A miss or warm run reports what its calls cost (see mini_swe).
+NO_SPEND = {"cost": 0.0, "n_calls": 0, "unpriced_calls": 0}
 
 
 def _shape(call, output, base: Dir, result: Dir, changes: dict[str, bytes], deleted, verdict) -> dict:
@@ -932,7 +939,10 @@ async def _run_agent(
     if start is not base:
         key += f"\x00start:{start.sha256}"
 
+    ran = []  # set when the agent really runs (not memoised by promptmap's cache)
+
     def work() -> dict:
+        ran.append(True)
         # Same key, same folder: a restarted run replays its steps (agent_step_cache).
         with agent_step_cache.scratch_dir("promptmap-coding-agent-", f"{call.spec.name}\x00{key}") as scratch:
             root = start.save(scratch)
@@ -952,6 +962,8 @@ async def _run_agent(
     after = hashes(result)
     changes = {p: result.entries[p].read_bytes() for p, s in after.items() if base_hashes.get(p) != s}
     deleted = sorted(p for p in base_hashes if p not in after)
+    if not ran:  # a cached result: no LLM calls were made this time
+        value.update(NO_SPEND)
     shaped = _shape(call, value.get("output", ""), base, result, changes, deleted, verdict)
     return {**{k: v for k, v in value.items() if k not in shaped}, **shaped}
 

@@ -1,0 +1,11 @@
+{# A build workstream: a coding agent that writes and runs code in an empty scratch folder.
+   pm-solve adds config(agent_cost_limit=<the build's allocation>) when it runs this. #}
+{{ config(model_type="coding_agent", inherit_coding_folder=false, agent_step_limit=30) }}
+{{ ref('build_context') }}
+
+Build what the brief asks for in this folder, then run it. Keep it small: plain
+Python with the standard library unless the brief needs more. If the brief needs
+data you cannot get from here, say so and work from stated assumptions.
+
+Your final output: what you built (the files), how to run it, and the result
+(the numbers or findings it printed).

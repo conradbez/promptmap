@@ -8,6 +8,7 @@ import time
 import pytest
 
 from promptmap_solve.session import MAX_DEPTH, RoundError, Runner, Solver, fixed_cost, walk
+from promptmap_solve.session import _results_text
 
 COST = 0.001  # per LLM call
 
@@ -15,8 +16,9 @@ COST = 0.001  # per LLM call
 class FakeOrg:
     """Answers by which stage asked, recognised from the JSON each prompt requests."""
 
-    def __init__(self, delegate=True):
+    def __init__(self, delegate=True, subs=None):
         self.delegate = delegate
+        self.subs = subs
         self.prompts = []
 
     def __call__(self, prompt: str) -> str:
@@ -30,7 +32,8 @@ class FakeOrg:
             return json.dumps({"answer": "do the thing", "actions": ["call Bob"],
                                "questions": ["q1?", "q2?", "q3?", "q4?"]})
         if '"delegate"' in prompt:
-            subs = [{"title": "sub a", "brief": "b", "share": 0.7}, {"title": "sub b", "brief": "b", "share": 0.3}]
+            subs = self.subs or [{"title": "sub a", "brief": "b", "share": 0.7},
+                                 {"title": "sub b", "brief": "b", "share": 0.3}]
             can = "You may delegate" in prompt and self.delegate
             return json.dumps({"answer": "a", "next_action": "n", "delegate": subs if can else []})
         if '"payoff"' in prompt:
@@ -148,3 +151,169 @@ def test_runner_runs_a_cycle_in_the_background(tmp_path):
         time.sleep(0.05)
     assert not runner.running and not runner.error
     assert len(s.cycles) == 1 and ("COO", "done") in runner.log
+
+
+# -- build workstreams ---------------------------------------------------------------------------
+
+BUILD_SUBS = [{"title": "cafe count", "brief": "count cafes with a script", "share": 0.6, "kind": "build"},
+              {"title": "sub b", "brief": "b", "share": 0.4}]
+
+
+class FakeBuilder:
+    """Stands in for the coding agent: records what it was asked, reports a fixed cost."""
+
+    def __init__(self, cost=0.05, unpriced=0):
+        self.cost, self.unpriced = cost, unpriced
+        self.calls = []
+
+    def __call__(self, w, ctx, note):
+        self.calls.append({"brief": w["brief"], "budget": w["budget"], "manager": ctx.get("manager")})
+        return {"output": "412 cafes could host a machine", "files": {"count.py": b"print(412)\n",
+                                                                     "data/out.csv": b"n\n412\n"},
+                "changes": {"count.py": 11, "data/out.csv": 8}, "deleted": [],
+                "diff": "+print(412)\n" * 5000, "cost": self.cost, "n_calls": 7, "unpriced_calls": self.unpriced}
+
+
+def build_solver(tmp_path, builder, budget=1.0, builds=True, org=None):
+    org = org or FakeOrg(subs=BUILD_SUBS)
+    s = Solver(tmp_path, backend=fixed_cost(org, COST), builder=builder)
+    s.set_problem("how many cafes in Perth could host a vending machine?")
+    s.set_budget(budget)
+    s.set_builds(builds)
+    return s, org
+
+
+def test_a_manager_can_delegate_a_build(tmp_path):
+    builder = FakeBuilder(cost=0.05, unpriced=2)
+    s, _ = build_solver(tmp_path, builder)
+    c = s.run_cycle()
+    onboarding = c["workstreams"][0]
+    build = next(k for k in onboarding["children"] if k["kind"] == "build")
+    assert build["title"] == "cafe count" and build["status"] == "done"
+    # Called once per top-level manager, with its brief, its budget and its manager's work.
+    assert len(builder.calls) == 2
+    call = next(k for k in builder.calls if k["budget"] == pytest.approx(build["budget"]))
+    assert call["brief"] == "count cafes with a script"
+    assert call["budget"] == pytest.approx((onboarding["budget"] - onboarding["spent"]) * 0.6)
+    assert call["manager"]["problem"] == "users never reach first value"
+    assert build["spent"] == build["total_spent"] == pytest.approx(0.05)
+    assert build["build"]["n_calls"] == 7
+    # The build's cost is in the CFO's totals, and its unpriced calls in the warning.
+    assert onboarding["total_spent"] == pytest.approx(2 * WS_CALLS * COST + 0.05)
+    assert c["spend"]["total"] == pytest.approx(3 * COST + 2 * (2 * WS_CALLS * COST + 0.05))
+    assert c["spend"]["unpriced_calls"] == 4
+    assert all(k["kind"] == "think" for k in walk(c["workstreams"]) if k["title"] != "cafe count")
+
+
+def test_a_build_below_the_minimum_budget_is_not_funded(tmp_path):
+    builder = FakeBuilder()
+    # onboarding: 0.075 * 0.75 ~ 0.053, own run 0.009, 0.044 left; the build's 60% (0.026)
+    # is under 3 runs (0.027): unfunded, and sub b gets all that is left.
+    s, _ = build_solver(tmp_path, builder, budget=0.075)
+    onboarding = s.run_cycle()["workstreams"][0]
+    assert [k["title"] for k in onboarding["children"]] == ["sub b"]
+    assert onboarding["unfunded"] == ["cafe count"]
+    assert onboarding["children"][0]["budget"] == pytest.approx(onboarding["budget"] - onboarding["spent"])
+    assert builder.calls == []
+
+
+def test_build_output_reaches_the_coo_summary(tmp_path):
+    s, org = build_solver(tmp_path, FakeBuilder())
+    c = s.run_cycle()
+    summary = next(p for p in org.prompts if "reporting to the CEO" in p)
+    assert "412 cafes could host a machine" in summary and "builds/cycle-1/1.1" in summary
+    assert "412 cafes" in _results_text(c["workstreams"])
+
+
+def test_build_files_land_in_builds_and_solve_json_keeps_only_sizes_and_diff(tmp_path):
+    s, _ = build_solver(tmp_path, FakeBuilder())
+    s.run_cycle()
+    folder = tmp_path / "builds" / "cycle-1" / "1.1"
+    assert (folder / "count.py").read_bytes() == b"print(412)\n"
+    assert (folder / "data" / "out.csv").read_text() == "n\n412\n"
+    saved = json.loads((tmp_path / "solve.json").read_text())
+    b = saved["cycles"][0]["workstreams"][0]["children"][0]["build"]
+    assert b["changes"] == {"count.py": 11, "data/out.csv": 8} and b["folder"] == "builds/cycle-1/1.1"
+    assert "files" not in b and len(b["diff"]) < 20_100  # capped
+    # The next cycle writes its own folder.
+    s.run_cycle()
+    assert (tmp_path / "builds" / "cycle-2" / "1.1" / "count.py").exists()
+
+
+def test_with_builds_off_the_deliver_prompt_says_nothing_about_build(tmp_path):
+    builder = FakeBuilder()
+    s, org = build_solver(tmp_path, builder, builds=False)
+    c = s.run_cycle()
+    delivers = [p for p in org.prompts if '"delegate"' in p]
+    assert delivers and not any("build" in p.lower() for p in delivers)
+    assert builder.calls == [] and all(k["kind"] == "think" for k in walk(c["workstreams"]))
+    # On: only managers that can delegate are offered it.
+    org.prompts.clear()
+    s.set_builds(True)
+    s.run_cycle()
+    offered = [p for p in org.prompts if '"delegate"' in p and '"kind"' in p]
+    assert offered and all("You may delegate" in p for p in offered)
+
+
+def test_a_failing_build_fails_only_its_workstream(tmp_path):
+    def broken(w, ctx, note):
+        raise RuntimeError("agent crashed")
+
+    s, _ = build_solver(tmp_path, broken)
+    c = s.run_cycle()
+    build = c["workstreams"][0]["children"][0]
+    assert build["status"] == "failed" and "agent crashed" in build["error"]
+    assert c["workstreams"][0]["children"][1]["status"] == "done"
+
+
+def test_the_real_builder_runs_the_coding_agent_within_the_allocation(tmp_path, monkeypatch):
+    """map/build/ through promptmap's coding_agent, with mini-swe-agent's LLM scripted."""
+    import litellm
+    from minisweagent.models import get_model
+    from promptmap.executor import mini_swe
+
+    monkeypatch.setenv("PROMPTMAP_AGENT_STEP_CACHE", "off")
+    commands = ["echo 'print(412)' > count.py", "python3 count.py",
+                "printf 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\\n412 cafes\\n'"]
+    seen = {}
+
+    def fake_query(messages, **kwargs):
+        step = len([m for m in messages if m.get("role") == "assistant"])
+        seen.setdefault("task", messages[1]["content"])
+        return litellm.ModelResponse(model="gpt-4o-mini", choices=[{"index": 0, "finish_reason": "tool_calls", "message": {
+            "role": "assistant", "content": "", "tool_calls": [{"id": f"c{step}", "type": "function", "function": {
+                "name": "bash", "arguments": json.dumps({"command": commands[step]})}}]}}],
+            usage={"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100})
+
+    real_run = mini_swe.run_mini_swe
+
+    def run_mini_swe(task, call, workdir):
+        seen["cost_limit"] = call.spec.config.get("agent_cost_limit")
+        seen.setdefault("limits", []).append(float(seen["cost_limit"]))
+        return real_run(task, call, workdir)
+
+    def model(name, cfg):
+        m = get_model("gpt-4o-mini", cfg)
+        m._query = fake_query
+        return m
+
+    monkeypatch.setattr(mini_swe, "_agent_model", model)
+    monkeypatch.setattr(mini_swe, "run_mini_swe", run_mini_swe)
+    org = FakeOrg(subs=[BUILD_SUBS[0]])
+    s = Solver(tmp_path, backend=fixed_cost(org, COST), parallel=1)
+    s.set_problem("how many cafes?")
+    s.set_budget(1.0)
+    s.set_builds(True)
+    c = s.run_cycle()
+    for top in c["workstreams"]:
+        build = top["children"][0]
+        assert build["status"] == "done", build.get("error")
+        assert float(seen["cost_limit"]) > 0
+        assert "count cafes with a script" in seen["task"] and "users never reach first value" in seen["task"]
+        assert build["build"]["output"].strip() == "412 cafes"
+        assert build["build"]["changes"] == {"count.py": 11} and build["build"]["n_calls"] == 3
+        assert build["spent"] > 0  # gpt-4o-mini is priced: the agent's calls are metered
+        assert (tmp_path / build["build"]["folder"] / "count.py").read_text() == "print(412)\n"
+    # Each agent's cost limit is its build's allocation.
+    budgets = sorted(t["children"][0]["budget"] for t in c["workstreams"])
+    assert sorted(seen["limits"]) == pytest.approx(budgets, rel=1e-4)

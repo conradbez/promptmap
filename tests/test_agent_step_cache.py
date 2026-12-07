@@ -164,3 +164,51 @@ def test_normalise_placeholders():
     assert n("/tmp/tmpk3j_9x2a/x") == "/tmp/tmp<rand>/x"
     assert n("x (3.2 MB/s) ━━━━━━━━━━ 100%") == "x (<rate>) <bar> 100%"
     assert n("version 2.74, ran 12 tests") == "version 2.74, ran 12 tests"
+
+
+# -- spend: what the agent's own LLM calls cost ------------------------------------------------
+
+
+def test_agent_reports_the_cost_of_the_calls_it_made(monkeypatch):
+    scripted_llm(monkeypatch)
+    _, _, results = run_models({"fix": MODEL})
+    out = results["fix"].value
+    assert out["n_calls"] == 4 and out["cost"] > 0 and out["unpriced_calls"] == 0
+
+
+def test_replayed_steps_cost_nothing(monkeypatch):
+    scripted_llm(monkeypatch, die_at=2)
+    with pytest.raises(KeyboardInterrupt):
+        run_models({"fix": MODEL})
+    scripted_llm(monkeypatch)
+    _, _, results = run_models({"fix": MODEL})
+    full = results["fix"].value
+    assert full["n_calls"] == 2  # steps 3 and 4; 1-2 came from the step cache
+    assert full["cost"] > 0
+
+
+def test_an_unpriced_model_counts_its_calls_and_uses_the_providers_price(monkeypatch):
+    """Not in LiteLLM's table: the provider's usage.cost if given, else 0 and counted."""
+    from minisweagent.models import get_model
+
+    priced_by_provider = {0, 1}  # the first two responses carry usage.cost
+
+    def fake_query(messages, **kwargs):
+        step = len([m for m in messages if m.get("role") == "assistant"])
+        r = _response(step)
+        r.model = "nobody/unknown-model"
+        if step in priced_by_provider:
+            r.usage.cost = 0.01
+        return r
+
+    def model(name, model_cfg):
+        m = get_model("nobody/unknown-model", model_cfg)
+        m._query = fake_query
+        return m
+
+    monkeypatch.setattr(mini_swe, "_agent_model", model)
+    _, _, results = run_models({"fix": MODEL})
+    out = results["fix"].value
+    assert out["output"].strip() == "all done"  # unpriced calls do not stop the agent
+    assert out["n_calls"] == 4 and out["unpriced_calls"] == 2
+    assert out["cost"] == pytest.approx(0.02)

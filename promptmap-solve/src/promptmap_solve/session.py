@@ -14,6 +14,10 @@ A pm-solve project: an organisation that works a problem in cycles.
 
   and may delegate what is left of its budget to sub-workstreams, which run the
   same double diamond (down to :data:`MAX_DEPTH`).
+- **Build workstreams** (``map/build/``, off unless ``builds`` is on): a manager
+  may ask for a sub-workstream of ``kind: build``, run by promptmap's
+  ``coding_agent`` (mini-swe-agent), which writes and runs code in a scratch
+  folder within its allocation.  Its files land in ``builds/cycle-<n>/<path>/``.
 - **CFO**: every LLM call goes through a :class:`Meter`, so each workstream's
   spend (its own and its sub-workstreams') is known and reported per cycle.
 
@@ -40,6 +44,15 @@ STATE_VERSION = 2
 DEFAULT_BUDGET = 0.10
 MAX_DEPTH = 2  # 1 = the COO's workstreams; 2 = what their managers delegate
 WS_STAGES = ["angles", "discover", "define", "options", "develop", "deliver"]
+BUILDS_DIR = "builds"
+#: A build is funded only with at least this many times its manager's own run cost:
+#: a coding agent makes many calls.
+MIN_BUILD_RUNS = 3
+BUILD_DIFF_MAX = 20_000  # chars of the build's diff kept in solve.json
+
+#: Runs a build workstream: (workstream, promptdata, note) -> {"output", "files": {path: bytes},
+#: "changes": {path: size}, "deleted", "diff", "cost", "n_calls", "unpriced_calls"}.
+Builder = Callable[[dict, dict, Callable[[str], None]], dict]
 
 #: An LLM backend for :class:`Meter`: prompt -> (text, cost in USD, tokens or None).
 Backend = Callable[[str], "tuple[str, float, int | None]"]
@@ -123,7 +136,7 @@ class Solver:
     """The project at *root*: the CEO's problem, its cycles, and the org that runs them."""
 
     def __init__(self, root: str | Path = ".", map_dir: str = "map", model: str | None = None,
-                 backend: Backend | None = None, parallel: int = 3) -> None:
+                 backend: Backend | None = None, parallel: int = 3, builder: Builder | None = None) -> None:
         self.ws = Workspace(root, map_dir)
         self.root = self.ws.root
         self.model = model
@@ -132,6 +145,10 @@ class Solver:
         self.state_path = self.root / STATE_FILE
         self._save_lock = threading.Lock()
         self.unpriced = 0  # LLM calls in the current cycle with no known price
+        self.builder: Builder = builder or self._build
+        self._cycle_no = 0
+        self._builds_on = False
+        self._build_names: set[str] = set()
 
     # -- state ------------------------------------------------------------------------------
 
@@ -164,6 +181,16 @@ class Solver:
     def cycles(self) -> list[dict[str, Any]]:
         return self.load()["cycles"]
 
+    @property
+    def builds(self) -> bool:
+        """Whether managers may ask for build workstreams (coding agents that run code here)."""
+        return bool(self.load().get("builds", False))
+
+    def set_builds(self, on: bool) -> None:
+        state = self.load()
+        state["builds"] = bool(on)
+        self.save(state)
+
     def clear(self) -> Path | None:
         """Start over: the problem, cycles and answers go; the budget stays.
 
@@ -176,7 +203,7 @@ class Solver:
             backup = self.root / f"solve.{time.strftime('%Y%m%d-%H%M%S')}.json"
             backup.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         self.save({"problem": "", "budget": state["budget"], "cycles": [], "version": STATE_VERSION,
-                   "generation": state.get("generation", 0) + 1})
+                   "builds": state.get("builds", False), "generation": state.get("generation", 0) + 1})
         return backup
 
     def set_problem(self, problem: str) -> None:
@@ -229,14 +256,19 @@ class Solver:
         return litellm_backend(self.model)
 
     def _run(self, select: list[str], promptdata: dict, on_model: Callable[[str], None] | None = None,
-             ) -> tuple[dict[str, Any], float]:
-        """Run *select* (and its upstream) with a fresh Meter; (results, cost in USD)."""
+             models: dict[str, str] | None = None) -> tuple[dict[str, Any], float]:
+        """Run *select* (and its upstream) with a fresh Meter; (results, cost in USD).
+
+        *models* ({name: template source}) runs those models instead of map/'s.
+        """
         import promptmap
 
         meter = Meter(self._backend())
         kwargs: dict[str, Any] = {}
         if on_model:
             kwargs["on_model_start"] = on_model
+        if models is not None:
+            kwargs["models_from_dict"] = models
         # Not Workspace.run: it chdirs around each run, and the working directory is
         # process-wide, so parallel workstreams would undo each other's.  run_cycle
         # moves into the project once instead.
@@ -265,6 +297,9 @@ class Solver:
     def _cycle(self, on_event: Callable[[str, str], None] | None) -> dict[str, Any]:
         state = self.load()
         self.unpriced = 0
+        self._cycle_no = len(state["cycles"]) + 1
+        self._builds_on = bool(state.get("builds", False))
+        self._build_names = set()
         problem, budget = state["problem"], float(state["budget"])
         if not problem:
             raise RoundError("No problem yet: set one first.")
@@ -278,7 +313,7 @@ class Solver:
         plan = [w for w in (out["allocate"] or {}).get("workstreams", []) if isinstance(w, dict)]
         # Keep back what the COO's own report will cost (about what allocating cost).
         to_share = max(budget - 2 * coo_cost, 0.0)
-        workstreams = self._fund(plan, to_share, parent_path="", parent_title=None, depth=1)
+        workstreams = self._fund(plan, to_share, parent_path="", parent_title=None, depth=1, builds=False)
         coo["allocated"] = [{"title": w["title"], "budget": w["budget"]} for w in workstreams]
 
         ctx = {**base, "ask": coo["ask"]}
@@ -307,8 +342,11 @@ class Solver:
 
     @staticmethod
     def _fund(plan: list[dict], amount: float, parent_path: str, parent_title: str | None,
-              depth: int) -> list[dict]:
-        """Workstreams from a plan of {title, brief, share}: each gets its share of *amount*."""
+              depth: int, builds: bool = False) -> list[dict]:
+        """Workstreams from a plan of {title, brief, share, kind}: each gets its share of *amount*.
+
+        ``kind`` is ``build`` only when *builds* is on and the item asks for it, else ``think``.
+        """
         shares = [max(float(p.get("share") or 0), 0.0) for p in plan]
         if not sum(shares):
             shares = [1.0] * len(plan)
@@ -322,6 +360,7 @@ class Solver:
                 "parent": parent_title,
                 "depth": depth,
                 "budget": amount * share / total,
+                "kind": "build" if builds and str(p.get("kind") or "").strip().lower() == "build" else "think",
                 "spent": 0.0, "total_spent": 0.0,
                 "status": "planned",
                 "children": [], "unfunded": [],
@@ -342,9 +381,14 @@ class Solver:
             w["status"] = "unfunded"
             note(who, "no budget: skipped")
             return
+        if w.get("kind") == "build":
+            self._run_build(w, ctx, note)
+            return
         w["status"] = "running"
         brief = {k: w[k] for k in ("path", "title", "brief", "parent", "budget")}
         brief["can_delegate"] = w["depth"] < MAX_DEPTH
+        # Its sub-workstreams are leaves (MAX_DEPTH 2), so a build is always one of those.
+        brief["can_build"] = brief["can_delegate"] and self._builds_on
         try:
             out, cost = self._run(["deliver"], {**ctx, "workstream": brief}, lambda m: note(who, m))
         except RoundError as exc:
@@ -361,20 +405,126 @@ class Solver:
         if brief["can_delegate"] and asks and left > 0:
             asks = sorted(asks, key=lambda d: -float(d.get("share") or 0))
             n = min(len(asks), int(left // cost)) if cost > 0 else len(asks)
-            w["children"] = self._fund(asks[:n], left, w["path"], w["title"], w["depth"] + 1)
-            w["unfunded"] = [d.get("title", "") for d in asks[n:]]
+            funded, unfunded = asks[:n], asks[n:]
+            while True:
+                kids = self._fund(funded, left, w["path"], w["title"], w["depth"] + 1, brief["can_build"])
+                # A build too small to be worth running goes unfunded (the smallest first),
+                # which raises the others' share.
+                short = [i for i, k in enumerate(kids) if k["kind"] == "build" and k["budget"] < MIN_BUILD_RUNS * cost]
+                if not short:
+                    break
+                unfunded.insert(0, funded.pop(min(short, key=lambda i: kids[i]["budget"])))
+            w["children"] = kids
+            w["unfunded"] = [d.get("title", "") for d in unfunded]
             if w["children"]:
                 note(who, f"delegating to {len(w['children'])} sub-workstream(s)")
-            self._run_level(w["children"], ctx, note)
+            manager = {"title": w["title"], "problem": (out.get("define") or {}).get("problem", ""),
+                       "answer": (out.get("deliver") or {}).get("answer", "")}
+            self._run_level(w["children"], {**ctx, "manager": manager}, note)
         elif asks:
             w["unfunded"] = [d.get("title", "") for d in asks]
         w["total_spent"] = w["spent"] + sum(c["total_spent"] for c in w["children"])
         note(who, f"done (${w['total_spent']:.4f} of ${w['budget']:.4f})")
 
+    # -- build workstreams ------------------------------------------------------------------
+
+    def _run_build(self, w: dict, ctx: dict, note: Callable[[str, str], None]) -> None:
+        """Run a build workstream's coding agent; its files go to builds/cycle-<n>/<path>/."""
+        who = f"{w['path']} {w['title']}"
+        w["status"] = "running"
+        note(who, "coding agent building")
+        try:
+            out = self.builder(w, ctx, lambda m: note(who, m))
+        except Exception as exc:  # noqa: BLE001 — a failed build fails only this workstream
+            w["status"], w["error"] = "failed", str(exc)
+            note(who, f"failed: {exc}")
+            return
+        folder = Path(BUILDS_DIR) / f"cycle-{self._cycle_no}" / w["path"]
+        target = self.root / folder
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
+        for rel, data in (out.get("files") or {}).items():
+            dest = (target / rel).resolve()
+            if target.resolve() not in dest.parents:
+                continue  # a path that would land outside the build folder
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data if isinstance(data, bytes) else str(data).encode("utf-8"))
+        diff = str(out.get("diff") or "")
+        if len(diff) > BUILD_DIFF_MAX:
+            diff = diff[:BUILD_DIFF_MAX] + f"\n… (diff cut at {BUILD_DIFF_MAX} characters)\n"
+        output = out.get("output", "")
+        w["build"] = {
+            "output": output if isinstance(output, str) else json.dumps(output),
+            "changes": dict(out.get("changes") or {}),
+            "deleted": list(out.get("deleted") or []),
+            "diff": diff,
+            "folder": folder.as_posix(),
+            "n_calls": int(out.get("n_calls") or 0),
+        }
+        w["spent"] = w["total_spent"] = float(out.get("cost") or 0.0)
+        with self._save_lock:
+            self.unpriced += int(out.get("unpriced_calls") or 0)
+        w["status"] = "done"
+        note(who, f"done (${w['total_spent']:.4f} of ${w['budget']:.4f})")
+
+    def _build_name(self, title: str, path: str) -> str:
+        """The promptmap model name for a build: by title, so a later cycle's build of the
+        same title continues from this one's files (coding_agent's warm start)."""
+        slug = "".join(ch if ch.isalnum() else "_" for ch in title.lower()).strip("_")[:40] or "build"
+        name = f"build_{slug}"
+        with self._save_lock:
+            if name in self._build_names:  # two builds of one title in a cycle: keep them apart
+                name = f"{name}_{path.replace('.', '_')}"
+            self._build_names.add(name)
+        return name
+
+    def _build(self, w: dict, ctx: dict, on_model: Callable[[str], None]) -> dict:
+        """The real builder: map/build/'s prompts, run as promptmap's ``coding_agent``.
+
+        ``config()`` cannot read promptdata, so the allocation goes in as one more
+        ``config(agent_cost_limit=...)`` after yours (the last value wins).
+        """
+        build_dir = self.root / self.ws.map_dir / "build"
+        context_src = (build_dir / "build_context.prompt").read_text(encoding="utf-8")
+        build_src = (build_dir / "build.prompt").read_text(encoding="utf-8")
+        name = self._build_name(w["title"], w["path"])
+        extra = {"agent_cost_limit": round(w["budget"], 6)}
+        if self.model:
+            extra["agent_model"] = self.model
+        build_src += "\n{{ config(" + ", ".join(f"{k}={json.dumps(v)}" for k, v in extra.items()) + ") }}\n"
+        brief = {k: w[k] for k in ("path", "title", "brief", "parent", "budget")}
+        out, meter_cost = self._run([name], {**ctx, "workstream": brief},
+                                    on_model, models={"build_context": context_src, name: build_src})
+        r = out[name] if isinstance(out.get(name), dict) else {}
+        result = r.get("result")
+        entries = getattr(result, "entries", {}) or {}
+        files = {p: f.read_bytes() for p, f in entries.items()}
+        changes = r.get("changes") or {}
+        return {
+            "output": r.get("output", ""),
+            "files": files,
+            "changes": {p: len(files[p]) if p in files else 0 for p in changes},
+            "deleted": r.get("deleted") or [],
+            "diff": (r.get("sum_of_changes") or {}).get("unified_diff", ""),
+            # The agent's own calls bypass the Meter (mini-swe-agent calls LiteLLM itself);
+            # the Meter has any merge / verify calls coding_agent made through promptmap.
+            "cost": float(r.get("cost") or 0.0) + meter_cost,
+            "n_calls": int(r.get("n_calls") or 0),
+            "unpriced_calls": int(r.get("unpriced_calls") or 0),
+        }
+
 
 def _results_text(workstreams: list[dict], indent: str = "") -> str:
     lines = []
     for w in workstreams:
+        if w.get("kind") == "build":
+            b = w.get("build") or {}
+            files = ", ".join(b.get("changes") or {}) or "none"
+            lines.append(f"{indent}- {w['path']} {w['title']} [build, {w['status']}]: brief: {w['brief']} "
+                         f"built in {b.get('folder', '-')} (files: {files}); agent's answer: "
+                         f"{(b.get('output') or w.get('error', ''))[:3000]}")
+            continue
         d = w.get("deliver") or {}
         problem = (w.get("define") or {}).get("problem", "")
         lines.append(f"{indent}- {w['path']} {w['title']} [{w['status']}]: problem: {problem} "
@@ -454,4 +604,4 @@ class Runner:
 
 
 __all__ = ["Solver", "Runner", "Meter", "RoundError", "litellm_backend", "fixed_cost", "walk", "find",
-           "PIPELINE", "MAX_DEPTH", "WS_STAGES"]
+           "PIPELINE", "MAX_DEPTH", "WS_STAGES", "BUILDS_DIR", "MIN_BUILD_RUNS", "Builder"]

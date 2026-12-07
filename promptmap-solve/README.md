@@ -55,6 +55,7 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
 | `map/workstream/options.prompt`, `develop.prompt` | manager | 3 options, then a plan per option |
 | `map/workstream/deliver.prompt` | manager | answer, next action, sub-workstreams to fund |
 | `map/coo/summary.prompt` | COO | the cycle's answer, actions, 3 questions |
+| `map/build/build_context.prompt`, `build.prompt` | build workstream | a coding agent's brief; it writes and runs code (only with `--builds`) |
 
 ## Budget rules
 
@@ -68,6 +69,31 @@ angles ─► discover (one call per angle) ─► define ─► options ─► 
   cost table. Prompt-cache hits cost nothing. A workstream can overspend its allocation by
   up to one run, and the CFO view shows that in red.
 
+## Build workstreams (coding agents)
+
+Some answers need something *made*: a script that pulls the numbers, a calculation, a
+prototype. With builds on (`pm-solve --builds`, or the **Builds** box in the dashboard;
+kept in `solve.json`), a manager may ask for a sub-workstream of `"kind": "build"`. It is
+run by promptmap's `coding_agent` (mini-swe-agent), which writes and runs code in an empty
+scratch folder:
+
+- **Builds run code on your machine.** The agent runs shell commands (mini-swe-agent's
+  local environment) in a scratch copy, not in your project, but nothing stops a command
+  from reaching elsewhere. That is why builds are off by default.
+- Its files are written to `builds/cycle-<n>/<path>/`, so you can open and run them.
+  `solve.json` keeps only the file names and sizes, the diff (cut at 20,000 characters)
+  and the agent's answer.
+- A build is funded only with at least 3 times its manager's own run cost (agents make
+  many calls); smaller ones are listed as "not funded". Its allocation is the agent's cost
+  limit (pm-solve adds `config(agent_cost_limit=...)` to `build.prompt` when it runs it),
+  and `build.prompt` sets a hard stop of 30 steps.
+- The agent calls LiteLLM itself, so its spend comes from promptmap's report of the
+  agent's own calls (the provider's price, e.g. OpenRouter's, when LiteLLM has none) and is
+  in the CFO's totals. Calls with no price at all count as $0 in the CFO warning.
+- A later cycle's build with the same title continues from the earlier build's files
+  (coding_agent's warm start) instead of starting empty.
+- The COO's report sees each build's answer and folder, so it can cite what was built.
+
 ## The dashboard
 
 `pm-solve --ui` serves an [hstream](https://pypi.org/project/hstream/) app. At the top
@@ -79,10 +105,13 @@ and saves the old state as `solve.<time>.json`. Pick a cycle and a view:
 - **COO view**: the refined ask and allocation, the workstreams as read-only dot-dash
   bullets (`hs.outline` from hstream-outline): one bullet per manager with its spend,
   a folded "Double diamond" bullet (brief, discover, define, develop, deliver), then its
-  sub-workstreams and any it asked for but could not fund. Click a dot to fold or open
+  sub-workstreams and any it asked for but could not fund. A build workstream is marked
+  `build`: its bullets are the agent's answer, the files it made (with sizes), the diff
+  (folded) and its folder. Click a dot to fold or open
   it; folds are kept for that cycle. The answer and actions sit on the right.
 - **CFO view**: budget, spend, what is left (or over), and what the COO spent; a card per
-  workstream with spend against allocation. Double-click a workstream to see its
+  workstream with spend against allocation (a build's card says "coding agent: N calls").
+  Double-click a workstream to see its
   breakdown: its own double diamond and each sub-workstream. Spend by cycle sits below.
 
 Below the views are the three questions for the CEO. "Save answers & run next cycle"

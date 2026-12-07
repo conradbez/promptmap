@@ -27,3 +27,4 @@ examples/*/outputs/*/
 
 # promptmap secrets — never commit (secrets-template.yml is the committed copy)
 secrets.yml
+!promptmap-solve/src/promptmap_solve/pipeline/build/

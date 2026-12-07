@@ -2659,7 +2659,7 @@ wheels = [
 
 [[package]]
 name = "promptmap"
-version = "0.9.13"
+version = "0.9.14"
 source = { editable = "../" }
 dependencies = [
     { name = "click" },
@@ -2709,7 +2709,7 @@ dev = [
 
 [[package]]
 name = "promptmap-solve"
-version = "0.2.7"
+version = "0.2.8"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

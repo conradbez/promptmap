@@ -23,9 +23,13 @@ CONFIG_KEYS = frozenset({"agent_model", "agent_step_limit", "agent_cost_limit"})
 
 
 def run_mini_swe(task: str, call: ModelCall, workdir: Path) -> dict:
-    """Run mini-swe-agent in *workdir* with *task*; ``{"output", "logs", "time_run"}``.
+    """Run mini-swe-agent in *workdir* with *task*.
 
-    The output is what the agent submitted; the log is its message trajectory.
+    ``{"output", "logs", "time_run", "cost", "n_calls", "unpriced_calls"}``: the
+    output is what the agent submitted; the log is its message trajectory;
+    ``cost`` (USD) and ``n_calls`` count only LLM calls actually made (steps
+    replayed from the step cache are free), ``unpriced_calls`` those with no
+    known price (counted at 0).
     On hitting ``agent_step_limit`` / ``agent_cost_limit`` the agent stops and
     the output is empty (the log's last message says why).
     """
@@ -60,6 +64,7 @@ def run_mini_swe(task: str, call: ModelCall, workdir: Path) -> dict:
         "observation_template": defaults["model"]["observation_template"] + _BUDGET_TEMPLATE,
     }
     model = _agent_model(agent_model_name(call.spec), model_cfg)
+    spend = meter_model(model)
     # Replay of identical steps after a cut-off run (see agent_step_cache).
     agent_step_cache.wrap_query(model, call.spec.name)
     agent = _Agent(
@@ -76,7 +81,71 @@ def run_mini_swe(task: str, call: ModelCall, workdir: Path) -> dict:
         "output": result.get("submission", ""),
         "logs": json.loads(json.dumps(agent.messages, default=str)),
         "time_run": round(time.monotonic() - started, 3),
+        "cost": round(spend.cost, 8),
+        "n_calls": spend.calls,
+        "unpriced_calls": spend.unpriced,
     }
+
+
+class Spend:
+    """What one agent run's LLM calls cost (see :func:`meter_model`)."""
+
+    def __init__(self) -> None:
+        self.cost = 0.0
+        self.calls = 0
+        self.unpriced = 0
+        self.fresh = False  # the response being priced came from the provider
+
+
+def meter_model(model) -> Spend:
+    """Count *model*'s real LLM calls and their cost, in place; the running :class:`Spend`.
+
+    Call before :func:`agent_step_cache.wrap_query`, so a step replayed from
+    that cache is seen as free.  A price LiteLLM does not know falls back to
+    the provider's own (OpenRouter's ``usage.cost``), and a call with neither
+    counts as unpriced at 0 instead of stopping the agent (mini-swe-agent's
+    default).  A model without ``_query`` / ``_calculate_cost`` (a test
+    double) is left alone.
+    """
+    spend = Spend()
+    query = getattr(model, "_query", None)
+    price = getattr(model, "_calculate_cost", None)
+    if query is None or price is None:
+        return spend
+    config = getattr(model, "config", None)
+    if config is not None and hasattr(config, "cost_tracking"):
+        try:
+            config.cost_tracking = "ignore_errors"
+        except Exception:  # noqa: BLE001 — a frozen config: unpriced calls may then raise
+            pass
+
+    def fresh_query(messages, **kwargs):
+        response = query(messages, **kwargs)
+        spend.fresh = True
+        return response
+
+    def priced(response) -> dict:
+        fresh, spend.fresh = spend.fresh, False
+        if not fresh:
+            return {"cost": 0.0}
+        try:
+            cost = float((price(response) or {}).get("cost") or 0.0)
+        except Exception:  # noqa: BLE001 — not in LiteLLM's price table
+            cost = 0.0
+        if cost <= 0:
+            usage = getattr(response, "usage", None)
+            if isinstance(usage, dict):
+                cost = float(usage.get("cost") or 0.0)
+            else:
+                cost = float(getattr(usage, "cost", None) or 0.0)
+        spend.calls += 1
+        spend.cost += cost
+        spend.unpriced += 0 if cost > 0 else 1
+        return {"cost": cost}
+
+    model._query = fresh_query
+    model._calculate_cost = priced
+    return spend
 
 
 #: mini-swe-agent's own prompt says to submit with a bare

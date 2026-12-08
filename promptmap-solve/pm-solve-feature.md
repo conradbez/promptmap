@@ -2,6 +2,7 @@
 
 Status: **done in pm-solve 0.2.8 / promptmap 0.9.14** (continuing a build by title comes free from coding_agent's warm start; `"continues"` not added). bd issue: `prompt-build-tool-for-LLMs-qjm`.
 Written 2026-12-07 against pm-solve 0.2.7 / promptmap's `coding_agent` model kind.
+Updated 2026-12-08 to pm-solve 0.3.4: see [What shipped after builds](#what-shipped-after-builds-029-to-034).
 
 ## Why
 
@@ -166,3 +167,61 @@ total matches OpenRouter's usage for the run.
 | `src/promptmap_solve/cli.py` | `--builds`, print builds |
 | `pyproject.toml` | `mini-swe-agent` dependency (optional extra `builds`?) |
 | `tests/test_solve.py`, `README.md` | as above |
+
+## What shipped after builds (0.2.9 to 0.3.4)
+
+### 0.2.9: progress refreshes in place
+The dashboard polls with htmx and hstream morphs the page, instead of a full
+reload every 3 s. No flash.
+
+### 0.3.0: browse workstreams (browser agents)
+- Managers may delegate `"kind": "browse"` (`pm-solve --browse` / **Browse**
+  box). promptmap's `browser_use` kind runs it from `map/browse/` on the
+  project's model.
+- Downloads land in `builds/cycle-<n>/<path>/`; the answer goes to the COO
+  report; the CFO card says "browser agent: N calls".
+- Build and browse share one path in `session.py` (`_run_agent`, `AGENT_KINDS`).
+- extras 0.8.2: `browser_report_usage=true` makes `browser_use` return
+  `{output, files, cost, n_calls, unpriced_calls}` (0 from the cache).
+  Optional extra: `promptmap-solve[browse]` (Python 3.11+, Chrome/Chromium).
+- At most 20 steps (`browser_max_steps`); browser-use has no cost limit, so
+  the step cap is the stop.
+
+### 0.3.1: the CEO's 3 next tasks / requests come with options
+- `summary.prompt`: each request is a question or a task with 2 to 4 options.
+  Cycles store `questions` plus `question_options` / `question_types` (old
+  plain strings still load).
+- Dashboard: a checkbox per option (tick any number) plus your own words. CLI
+  numbers the options (reply `1,3 note`).
+- `Solver.answer(..., picks)`: the stored answer is the ticked options, then the note.
+
+### 0.3.2: optional web search in the discover step
+- `--web-search` / **Web search** (off by default, kept in `solve.json`).
+  Prompts with `config(web_search=true)` send OpenRouter's
+  `{"type": "openrouter:web_search", ...}` tool; `discover.prompt` ships with it.
+- Spend uses the provider's billed `usage.cost` (search included) over
+  LiteLLM's token price. The CFO counts web searches; searched answers cache apart.
+- `discover` returns `sources`, linked in the Discover bullets.
+
+### 0.3.3: choice of search engine
+- `--web-search off|exa|native` and a dashboard menu. `exa` is the default
+  when on (about $0.13 a call); `native` is about $0.55. `solve.json` stores
+  the engine (0.3.2's `true` reads as `native`); the cache is keyed per engine.
+- A cycle makes about 12 discover calls: about $1.50 with exa, $7 with native.
+
+### 0.3.4: the COO knows and can use agents; "not run" cycles
+- `cycle_context` tells the COO and managers which agents are on (a coding
+  agent can run shell commands and open pages in the CEO's browser with
+  `open <url>`; a browser agent; web search), or that none are. Before this
+  the COO answered "no browser tool is attached".
+- `allocate` may give a top-level workstream `kind: build` / `browse`, funded
+  only at 3x or more the COO's allocation cost. Both levels share
+  `_fund_with_minimum`.
+- If refine + allocate use up the budget, the cycle is stored as `not_run`
+  with the budget it needs ("raise the budget to at least $X"), and the
+  report call is skipped.
+- A cycle with agents and exa search needs a budget of about $2 to $3.
+
+### Still open
+- Not yet checked end to end: a coding agent opening the CEO's Chrome from a
+  real cycle (tests use fake agents).

@@ -1,441 +1,238 @@
-"""
-promptparams — named test cases for parameterised ``promptmap test`` runs.
-
-Each case is one set of inputs: ``promptmap test`` runs the models once per case and
-reports every test prompt against that case's outputs.
-
-Where cases live
-----------------
-Every ``*.yml`` / ``*.yaml`` file under the map directory (``map/``, at any
-depth, alongside the models and ``*.testprompt`` tests) is loaded and combined
-(``--promptparams PATH`` replaces that default; it is repeatable and accepts
-files or directories).  Files are read in sorted path order, so the case order
-is stable.
-
-A file in a subfolder named after a model belongs to that model, like
-Ansible's ``host_vars/<host>/``: only the direct parent folder counts, so
-``map/2_build/board/reversed.yml`` belongs to ``board``.  Its ``given`` and
-``expect`` values are that model's, written without the model header::
-
-    # map/board/reversed.yml
-    cases:
-      - name: Reversed diode
-        given: {pad_nets: [...]}     # = given: {board: {pad_nets: [...]}}
-
-Files in a subfolder that is not named after a model (an organising folder
-like ``map/1_design/``), directly in the map directory, or named explicitly
-are not scoped.
-
-Format
-------
-::
-
-    # map/base.yml
-    baselines:
-      default:                       # every case starts from this ...
-        promptdata:
-          tone: formal
-          audience: engineers
-        promptfiles:
-          document: reports/annual.pdf
-      casual:
-        extends: default             # baselines can build on each other
-        promptdata:
-          tone: casual
-
-    cases:
-      - name: Formal report for engineers          # ... unless it says otherwise
-      - name: Casual tone for developers
-        extends: casual
-        promptdata:
-          audience: developers
-      - name: No document attached
-        promptfiles:
-          document: null             # null removes an inherited key
-      - name: Stands alone
-        extends: []                  # opt out of the default baseline
-        promptdata:
-          tone: terse
-      - name: Summary of a known bad outline
-        given:                       # pin a model's output instead of running it
-          outline: {sections: [Intro, Intro]}
-
-* ``expect`` maps model names to partial expected outputs, compared directly
-  without a judge. Mapping fields are partial; lists of mappings with ``ref``
-  match by ref; other lists have exact length and order. Expectations inherit
-  per model like ``given`` and are never passed to models.
-
-Rules
------
-* ``name`` is how the case is reported (``tone_test[Casual tone for
-  developers]``).  It must be unique across every file.  A case without one is
-  named ``<file stem>_<n>``.
-* ``extends`` is a baseline name or a list of them, applied left to right with
-  the case's own values on top.  A case with no ``extends`` key inherits the
-  ``default`` baseline when one exists.
-* Baselines are shared by every loaded file, so one file can hold the
-  baselines and others only the cases.  Defining a baseline twice is an error.
-* ``promptdata`` values may be any YAML value (multi-line strings included).
-* ``promptfiles`` values are a path or a list of paths, relative to the YAML
-  file that declares them.
-* ``given`` maps a model name to the output it should have, like a dbt unit
-  test's ``given``.  That model does not run; its value reaches downstream
-  models and tests as if it had.  Models that only feed given models are not
-  run either.  Use it to test one model on a known input, e.g. a review step
-  on a board with a known fault.
-"""
+"""promptparams — named YAML test cases and baseline inheritance for ``promptmap test``."""
 
 from __future__ import annotations
 
-import os
-import re
-from dataclasses import dataclass, field
+import os, re
 from pathlib import Path
 from typing import Any
 
-import yaml
+DEFAULT_PATHS, DEFAULT_BASELINE, EXAMPLE_PATH = ("map",), "default", "promptparams.yml.example"
+_FILE_KEYS, _BASELINE_KEYS = {"baselines", "cases"}, {"extends", "promptdata", "promptfiles", "given", "expect"}
+_CASE_KEYS, _YAML_SUFFIXES, _SCOPED_KEYS = _BASELINE_KEYS | {"name"}, (".yml", ".yaml"), ("given", "expect")
 
 
-DEFAULT_PATHS = ("map",)
-DEFAULT_BASELINE = "default"
-EXAMPLE_PATH = "promptparams.yml.example"
-
-_FILE_KEYS = {"baselines", "cases"}
-_BASELINE_KEYS = {"extends", "promptdata", "promptfiles", "given", "expect"}
-_CASE_KEYS = _BASELINE_KEYS | {"name"}
-_YAML_SUFFIXES = (".yml", ".yaml")
-_SCOPED_KEYS = ("given", "expect")  # written without the model header in a model's folder
+class PromptParamsError(ValueError): """A promptparams file is malformed or its cases cannot be resolved."""
 
 
-class PromptParamsError(ValueError):
-    """A promptparams file is malformed or its cases cannot be resolved."""
-
-
-@dataclass
 class TestCase:
-    """One named set of inputs, with its baselines already applied."""
+    __test__ = False
+    __slots__ = ("name", "promptdata", "promptfiles", "given", "expect")
 
-    __test__ = False  # not a pytest class, despite the name
+    def __init__(self, name: str, promptdata=None, promptfiles=None, given=None, expect=None) -> None:
+        self.name, self.promptdata, self.promptfiles, self.given, self.expect = name, {} if promptdata is None else promptdata, {} if promptfiles is None else promptfiles, {} if given is None else given, {} if expect is None else expect
 
-    name: str
-    promptdata: dict[str, Any] = field(default_factory=dict)
-    promptfiles: dict[str, str | list[str]] = field(default_factory=dict)
-    given: dict[str, Any] = field(default_factory=dict)
-    expect: dict[str, Any] = field(default_factory=dict)
-
-
-# ---------------------------------------------------------------------------
-# Loading
-# ---------------------------------------------------------------------------
-
-PathsArg = "list[str | Path] | tuple[str | Path, ...] | None"
-ModelsArg = "set[str] | list[str] | None"
+    def __eq__(self, o: object) -> bool: return isinstance(o, TestCase) and all(getattr(self, k) == getattr(o, k) for k in self.__slots__)
+    def __repr__(self) -> str: return f"TestCase(name={self.name!r}, promptdata={self.promptdata!r}, given={self.given!r}, expect={self.expect!r})"
 
 
-def find_promptparams_files(paths: PathsArg = None) -> list[Path]:
-    """Return the YAML files *paths* name, expanding directories.
+def _fast_yaml_scalar(raw: str) -> tuple[bool, Any]:
+    s = raw.strip()
+    if not s or s in ("null", "~", "Null", "NULL"): return True, None
+    if s[0] in ("{", "[", "|", ">", "&", "*", "!", "%", "@", "`") or " #" in s: return False, None
+    if s[0] in ("'", '"'):
+        return (True, s[1:-1]) if (len(s) >= 2 and s[-1] == s[0] and "\\" not in s and s[0] not in s[1:-1]) else (False, None)
+    if s in ("true", "True", "TRUE"): return True, True
+    if s in ("false", "False", "FALSE"): return True, False
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", s): return True, int(s)
+    if re.fullmatch(r"-?(?:\d+\.\d*|\.\d+)", s): return True, float(s)
+    return (False, None) if any(c in s for c in (": ", "\t")) else (True, s)
 
-    With no *paths*, the default (the ``map/`` directory) is used and
-    skipped when it does not exist.  A path given explicitly must exist.
-    """
-    return [f for f, _ in _discover(paths)]
+
+def _fast_yaml_load(text: str) -> tuple[bool, Any]:
+    tokens: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        if "\t" in line: return False, None
+        if not (s := line.lstrip(" ")) or s.startswith("#"): continue
+        if s.startswith(("---", "...", "!", "%")): return False, None
+        tokens.append((len(line) - len(s), s))
+    if not tokens: return True, None
+
+    def parse(idx: int) -> tuple[bool, Any, int]:
+        indent, first = tokens[idx]
+        if first.startswith("- ") or first == "-":
+            items = []
+            while idx < len(tokens) and tokens[idx][0] == indent and (tokens[idx][1].startswith("- ") or tokens[idx][1] == "-"):
+                rest, item_ind = tokens[idx][1][1:].lstrip(" "), indent + 2; idx += 1
+                if not rest:
+                    if idx < len(tokens) and tokens[idx][0] > indent:
+                        ok, val, idx = parse(idx)
+                        if not ok: return False, None, idx
+                        items.append(val)
+                    else: items.append(None)
+                elif ":" in rest and not rest.startswith(("'", '"')):
+                    k, sep, v = rest.partition(":")
+                    if not sep or (v and not v.startswith(" ")): return False, None, idx
+                    d, v = {}, v.strip()
+                    if v:
+                        ok, sv = _fast_yaml_scalar(v)
+                        if not ok: return False, None, idx
+                        d[k.strip()] = sv
+                    elif idx < len(tokens) and tokens[idx][0] > item_ind:
+                        ok, sv, idx = parse(idx)
+                        if not ok: return False, None, idx
+                        d[k.strip()] = sv
+                    else: d[k.strip()] = None
+                    if idx < len(tokens) and tokens[idx][0] == item_ind and not tokens[idx][1].startswith("- "):
+                        ok, more, idx = parse(idx)
+                        if not ok or not isinstance(more, dict): return False, None, idx
+                        d.update(more)
+                    items.append(d)
+                else:
+                    ok, sv = _fast_yaml_scalar(rest)
+                    if not ok: return False, None, idx
+                    items.append(sv)
+            return True, items, idx
+        mapping: dict[str, Any] = {}
+        while idx < len(tokens) and tokens[idx][0] == indent:
+            s = tokens[idx][1]
+            if s.startswith("- ") or ":" not in s or s.startswith(("'", '"')): return False, None, idx
+            k, _, v = s.partition(":")
+            if v and not v.startswith(" "): return False, None, idx
+            k, v = k.strip(), v.strip(); idx += 1
+            if v:
+                ok, sv = _fast_yaml_scalar(v)
+                if not ok: return False, None, idx
+                mapping[k] = sv
+            elif idx < len(tokens) and tokens[idx][0] > indent:
+                ok, sv, idx = parse(idx)
+                if not ok: return False, None, idx
+                mapping[k] = sv
+            else: mapping[k] = None
+        return True, mapping, idx
+
+    ok, val, end = parse(0)
+    return (True, val) if (ok and end == len(tokens)) else (False, None)
 
 
-def _discover(paths: PathsArg) -> list[tuple[Path, str | None]]:
-    """Each YAML file *paths* name, with the model its folder scopes it to.
+def find_promptparams_files(paths=None) -> list[Path]: return [f for f, _ in _discover(paths)]
 
-    A file found inside a directory and not directly in it is scoped to its
-    direct parent folder's name.  Files named explicitly are never scoped.
-    """
-    explicit = bool(paths)
-    found: list[tuple[Path, str | None]] = []
+
+def _discover(paths) -> list[tuple[Path, str | None]]:
+    explicit, found = bool(paths), []
     for raw in paths or DEFAULT_PATHS:
         p = Path(raw)
         if p.is_dir():
-            found.extend(
-                (f, None if f.parent == p else f.parent.name)
-                for f in sorted(p.rglob("*"))
-                if f.is_file() and f.suffix in _YAML_SUFFIXES
-            )
-        elif p.is_file():
-            found.append((p, None))
-        elif explicit:
-            raise PromptParamsError(f"promptparams path not found: {p}")
-    # The same file named twice (a file and its directory) loads once; the
-    # first spelling wins, as it sets the order.
+            found.extend(sorted(((Path(dp) / fn, None if Path(dp) == p else Path(dp).name) for dp, _, fns in os.walk(p) for fn in fns if fn.endswith(_YAML_SUFFIXES)), key=lambda x: x[0]))
+        elif p.is_file(): found.append((p, None))
+        elif explicit: raise PromptParamsError(f"promptparams path not found: {p}")
     unique: dict[Path, tuple[Path, str | None]] = {}
-    for f, scope in found:
-        unique.setdefault(f.resolve(), (f, scope))
+    for f, scope in found: unique.setdefault(f.resolve(), (f, scope))
     return list(unique.values())
 
 
-def load_cases(paths: PathsArg = None, models: ModelsArg = None) -> list[TestCase]:
-    """Load, combine and resolve every case in the promptparams files.
-
-    *models* are the project's model names; a file in a subfolder named after
-    one of them is scoped to that model.  Returns an empty list when there are
-    no files, so callers can treat that the same as "no parameterisation
-    requested".
-    """
+def load_cases(paths=None, models=None) -> list[TestCase]:
     baselines, raw_cases = _load(paths, models)
-    resolved: list[TestCase] = []
-    seen: dict[str, Path] = {}
+    resolved, seen = [], {}
     for spec, path, idx in raw_cases:
         name = str(spec.get("name") or f"{path.stem}_{idx}").strip()
-        if name in seen:
-            raise PromptParamsError(
-                f"{path}: case name '{name}' is already used in {seen[name]}."
-            )
+        if name in seen: raise PromptParamsError(f"{path}: case name '{name}' is already used in {seen[name]}.")
         seen[name] = path
         resolved.append(build_case(name, spec, baselines, where=f"{path}: case '{name}'"))
     return resolved
 
 
-def load_baselines(paths: PathsArg = None, models: ModelsArg = None) -> dict[str, dict]:
-    """Return every baseline in the promptparams files, by name."""
-    return _load(paths, models)[0]
+def load_baselines(paths=None, models=None) -> dict[str, dict]: return _load(paths, models)[0]
 
 
 def build_case(name: str, spec: dict, baselines: dict[str, dict], where: str = "") -> TestCase:
-    """Apply *spec*'s baselines (``default`` when it names none) and return the case."""
-    merged = _inherit(spec, baselines, where or f"case '{name}'", default=True, chain=())
-    return TestCase(
-        name=name,
-        promptdata=merged["promptdata"],
-        promptfiles=merged["promptfiles"],
-        given=merged["given"],
-        expect=merged["expect"],
-    )
+    m = _inherit(spec, baselines, where or f"case '{name}'", default=True, chain=())
+    return TestCase(name, m["promptdata"], m["promptfiles"], m["given"], m["expect"])
 
 
 def _load(paths, models) -> tuple[dict[str, dict], list[tuple[dict, Path, int]]]:
-    """Parse every file: all baselines by name, and each raw case with its origin."""
-    baselines: dict[str, dict] = {}
-    defined_in: dict[str, Path] = {}
-    raw_cases: list[tuple[dict, Path, int]] = []
-    known_models = set(models or ())
-
+    baselines, defined_in, raw_cases, known = {}, {}, [], set(models or ())
     for path, scope in _discover(paths):
-        if scope not in known_models:
-            scope = None  # an organising folder, not a model's
-        doc = _read_yaml(path)
+        scope, doc = (scope if scope in known else None), _read_yaml(path)
         for name, spec in _mapping(doc.get("baselines"), path, "baselines").items():
-            name = str(name)
-            spec = {} if spec is None else spec  # `default:` with nothing under it
-            if name in baselines:
-                raise PromptParamsError(
-                    f"{path}: baseline '{name}' is already defined in {defined_in[name]}."
-                )
+            name, spec = str(name), {} if spec is None else spec
+            if name in baselines: raise PromptParamsError(f"{path}: baseline '{name}' is already defined in {defined_in[name]}.")
             _check_keys(spec, _BASELINE_KEYS, path, f"baseline '{name}'")
-            baselines[name] = _resolve_paths(_scope(spec, scope), path)
-            defined_in[name] = path
+            baselines[name], defined_in[name] = _resolve_paths(_scope(spec, scope), path), path
         cases = doc.get("cases") or []
-        if not isinstance(cases, list):
-            raise PromptParamsError(f"{path}: 'cases' must be a list.")
-        for idx, spec in enumerate(cases, start=1):
+        if not isinstance(cases, list): raise PromptParamsError(f"{path}: 'cases' must be a list.")
+        for idx, spec in enumerate(cases, 1):
             _check_keys(spec, _CASE_KEYS, path, f"case {idx}")
             raw_cases.append((_resolve_paths(_scope(spec, scope), path), path, idx))
     return baselines, raw_cases
 
 
 def _scope(spec: dict, model: str | None) -> dict:
-    """Put *spec*'s given/expect under *model*, the folder's model."""
-    if model is None:
-        return spec
-    return {**spec, **{k: {model: spec[k]} for k in _SCOPED_KEYS if k in spec}}
+    return spec if model is None else {**spec, **{k: {model: spec[k]} for k in _SCOPED_KEYS if k in spec}}
 
 
 def _inherit(spec: dict, baselines: dict[str, dict], where: str, *, default: bool, chain: tuple) -> dict:
-    """Merge *spec* on top of the baselines it extends."""
     if "extends" in spec:
-        parents = spec["extends"] or []
-        parents = [parents] if isinstance(parents, str) else list(parents)
-    elif default and DEFAULT_BASELINE in baselines and DEFAULT_BASELINE not in chain:
-        parents = [DEFAULT_BASELINE]
-    else:
-        parents = []
-
+        p = spec["extends"] or []
+        parents = [p] if isinstance(p, str) else list(p)
+    elif default and DEFAULT_BASELINE in baselines and DEFAULT_BASELINE not in chain: parents = [DEFAULT_BASELINE]
+    else: parents = []
     merged: dict[str, dict] = {"promptdata": {}, "promptfiles": {}, "given": {}, "expect": {}}
-    for parent in parents:
-        parent = str(parent)
-        if parent not in baselines:
-            known = ", ".join(sorted(baselines)) or "none defined"
-            raise PromptParamsError(f"{where} extends unknown baseline '{parent}' (known: {known}).")
-        if parent in chain:
-            raise PromptParamsError(
-                f"{where}: baselines extend each other in a loop: {' -> '.join((*chain, parent))}."
-            )
-        inherited = _inherit(baselines[parent], baselines, where, default=False, chain=(*chain, parent))
-        for section in merged:
-            merged[section].update(inherited[section])
-
-    for section in merged:
-        own = _mapping(spec.get(section), where, section)
-        for key, value in own.items():
-            if value is None:
-                merged[section].pop(str(key), None)
-            else:
-                merged[section][str(key)] = value
+    for parent in map(str, parents):
+        if parent not in baselines: raise PromptParamsError(f"{where} extends unknown baseline '{parent}' (known: {', '.join(sorted(baselines)) or 'none defined'}).")
+        if parent in chain: raise PromptParamsError(f"{where}: baselines extend each other in a loop: {' -> '.join((*chain, parent))}.")
+        inh = _inherit(baselines[parent], baselines, where, default=False, chain=(*chain, parent))
+        for sec in merged: merged[sec].update(inh[sec])
+    for sec in merged:
+        for k, v in _mapping(spec.get(sec), where, sec).items():
+            if v is None: merged[sec].pop(str(k), None)
+            else: merged[sec][str(k)] = v
     return merged
 
 
 def _read_yaml(path: Path) -> dict:
-    try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise PromptParamsError(f"{path}: invalid YAML: {exc}") from exc
-    if doc is None:
-        return {}
-    if not isinstance(doc, dict):
-        raise PromptParamsError(f"{path}: expected a mapping with 'baselines' and/or 'cases'.")
+    text = path.read_text(encoding="utf-8")
+    ok, doc = _fast_yaml_load(text)
+    if not ok:
+        import yaml
+        try: doc = yaml.safe_load(text)
+        except yaml.YAMLError as exc: raise PromptParamsError(f"{path}: invalid YAML: {exc}") from exc
+    if doc is None: return {}
+    if not isinstance(doc, dict): raise PromptParamsError(f"{path}: expected a mapping with 'baselines' and/or 'cases'.")
     _check_keys(doc, _FILE_KEYS, path, "file")
     return doc
 
 
 def _mapping(value: Any, where: "Path | str", what: str) -> dict:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise PromptParamsError(f"{where}: '{what}' must be a mapping.")
+    if value is None: return {}
+    if not isinstance(value, dict): raise PromptParamsError(f"{where}: '{what}' must be a mapping.")
     return value
 
 
 def _check_keys(spec: Any, allowed: set[str], path: "Path | str", what: str) -> None:
-    if not isinstance(spec, dict):
-        raise PromptParamsError(f"{path}: {what} must be a mapping.")
-    unknown = sorted(set(map(str, spec)) - allowed)
-    if unknown:
-        raise PromptParamsError(
-            f"{path}: {what} has unknown key(s) {', '.join(unknown)} "
-            f"(allowed: {', '.join(sorted(allowed))})."
-        )
+    if not isinstance(spec, dict): raise PromptParamsError(f"{path}: {what} must be a mapping.")
+    if (unknown := sorted(set(map(str, spec)) - allowed)):
+        raise PromptParamsError(f"{path}: {what} has unknown key(s) {', '.join(unknown)} (allowed: {', '.join(sorted(allowed))}).")
 
 
 def _resolve_paths(spec: dict, path: Path) -> dict:
-    """Return *spec* with its promptfiles made relative to the working directory."""
-    files = _mapping(spec.get("promptfiles"), path, "promptfiles")
-    if not files:
-        return spec
-
-    def resolve(value: Any, name: str) -> str:
-        if not isinstance(value, str) or not value:
-            raise PromptParamsError(
-                f"{path}: promptfile '{name}' must be a path or a list of paths."
-            )
-        target = Path(value).expanduser()
-        if not target.is_absolute():
-            target = path.parent / target
-        return _display_path(target)
-
-    out: dict = {}
-    for name, value in files.items():
-        if value is None:
-            out[name] = None
-        elif isinstance(value, list):
-            out[name] = [resolve(v, name) for v in value]
-        else:
-            out[name] = resolve(value, name)
-    return {**spec, "promptfiles": out}
+    if not (files := _mapping(spec.get("promptfiles"), path, "promptfiles")): return spec
+    def resolve(val: Any, name: str) -> str:
+        if not isinstance(val, str) or not val: raise PromptParamsError(f"{path}: promptfile '{name}' must be a path or a list of paths.")
+        t = Path(val).expanduser()
+        t = t if t.is_absolute() else (path.parent / t)
+        try: return os.path.relpath(t)
+        except ValueError: return str(t)
+    return {**spec, "promptfiles": {n: None if v is None else ([resolve(x, n) for x in v] if isinstance(v, list) else resolve(v, n)) for n, v in files.items()}}
 
 
-def _display_path(target: Path) -> str:
-    """*target* relative to the working directory when it is inside it."""
-    try:
-        return os.path.relpath(target)
-    except ValueError:  # another drive on Windows
-        return str(target)
-
-
-# ---------------------------------------------------------------------------
-# Writing
-# ---------------------------------------------------------------------------
-
-def save_case(
-    directory: str | Path,
-    name: str,
-    promptdata: dict[str, Any],
-    promptfiles: dict[str, str | list[str]],
-    extends: list[str] | None = None,
-) -> Path:
-    """Write one case to its own file in *directory* and return the path.
-
-    One file per case means saving never rewrites (or loses the comments in)
-    an existing file — the loader combines them anyway.  Promptfile paths,
-    given relative to the working directory, are rewritten relative to the
-    new file.  Refuses to overwrite a file that already exists.
-    """
+def save_case(directory: str | Path, name: str, promptdata: dict[str, Any], promptfiles: dict[str, str | list[str]], extends: list[str] | None = None) -> Path:
+    import yaml
     directory = Path(directory)
-    target = directory / f"{_slug(name)}.yml"
-    if target.exists():
-        raise PromptParamsError(f"{target} already exists; pick another case name.")
-
-    def rel(p: str) -> str:
-        return os.path.relpath(Path(p).expanduser().resolve(), directory.resolve())
-
+    target = directory / f"{re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'case'}.yml"
+    if target.exists(): raise PromptParamsError(f"{target} already exists; pick another case name.")
+    rel = lambda p: os.path.relpath(Path(p).expanduser().resolve(), directory.resolve())
     case: dict[str, Any] = {"name": name}
-    if extends is not None:
-        case["extends"] = extends
-    if promptdata:
-        case["promptdata"] = dict(promptdata)
-    if promptfiles:
-        case["promptfiles"] = {
-            k: [rel(p) for p in v] if isinstance(v, list) else rel(v)
-            for k, v in promptfiles.items()
-        }
+    if extends is not None: case["extends"] = extends
+    if promptdata: case["promptdata"] = dict(promptdata)
+    if promptfiles: case["promptfiles"] = {k: [rel(p) for p in v] if isinstance(v, list) else rel(v) for k, v in promptfiles.items()}
     directory.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        yaml.safe_dump({"cases": [case]}, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
+    target.write_text(yaml.safe_dump({"cases": [case]}, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return target
 
 
-def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "case"
-
-
-def write_example(
-    path: str | Path,
-    promptdata_keys: list[str],
-    promptfiles_keys: list[str],
-) -> None:
-    """
-    Write a ``promptparams.yml.example`` template for the given inputs.
-
-    It shows a ``default`` baseline holding every input and two cases that
-    build on it.  Nothing is written when there are no inputs to show.
-    """
-    if not promptdata_keys and not promptfiles_keys:
-        return
-
-    def block(indent: str) -> list[str]:
-        lines: list[str] = []
-        if promptdata_keys:
-            lines.append(f"{indent}promptdata:")
-            lines += [f"{indent}  {k}: <{k}>" for k in promptdata_keys]
-        if promptfiles_keys:
-            lines.append(f"{indent}promptfiles:")
-            lines += [f"{indent}  {k}: <path/to/{k}>" for k in promptfiles_keys]
-        return lines
-
-    first_key = promptdata_keys[0] if promptdata_keys else None
-    override = (
-        ["    promptdata:", f"      {first_key}: <another {first_key}>"]
-        if first_key
-        else ["    promptfiles:", f"      {promptfiles_keys[0]}: <path/to/another>"]
-    )
-    lines = [
-        "# Copy to any *.yml in map/ (every one there is combined).",
-        "baselines:",
-        "  default:            # every case starts from this unless it sets `extends`",
-        *block("    "),
-        "",
-        "cases:",
-        "  - name: Baseline inputs",
-        "  - name: <describe what this case checks>",
-        *override,
-        "",
-    ]
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("\n".join(lines), encoding="utf-8")
+def write_example(path: str | Path, promptdata_keys: list[str], promptfiles_keys: list[str]) -> None:
+    if not promptdata_keys and not promptfiles_keys: return
+    block = (["    promptdata:", *(f"      {k}: <{k}>" for k in promptdata_keys)] if promptdata_keys else []) + (["    promptfiles:", *(f"      {k}: <path/to/{k}>" for k in promptfiles_keys)] if promptfiles_keys else [])
+    override = ["    promptdata:", f"      {promptdata_keys[0]}: <another {promptdata_keys[0]}>"] if promptdata_keys else ["    promptfiles:", f"      {promptfiles_keys[0]}: <path/to/another>"]
+    p = Path(path); p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(["# Copy to any *.yml in map/ (every one there is combined).", "baselines:", "  default:", *block, "", "cases:", "  - name: Baseline inputs", "  - name: <describe what this case checks>", *override, ""]), encoding="utf-8")

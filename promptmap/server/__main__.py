@@ -1,8 +1,4 @@
-"""
-Run the promptmap server from the command line:
-
-    python -m promptmap.server --map-dir models --port 8000
-"""
+"""Run the promptmap server: python -m promptmap.server"""
 
 from __future__ import annotations
 
@@ -10,26 +6,18 @@ import argparse
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="promptmap HTTP server")
-    parser.add_argument("--map-dir", default="map", help="Directory with *.prompt files")
-    parser.add_argument("--validation-dir", default="validation", help="Directory with validation *.py files")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
-    args = parser.parse_args()
-
+    p = argparse.ArgumentParser(description="promptmap HTTP server")
+    p.add_argument("--map-dir", default="map")
+    p.add_argument("--validation-dir", default="validation")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8000)
+    args = p.parse_args()
     try:
         import uvicorn
     except ImportError:
-        print("uvicorn is required. Install with: pip install uvicorn")
-        raise SystemExit(1)
-
+        raise SystemExit("uvicorn is required. Install with: pip install uvicorn")
     from promptmap.server.app import create_app
-
-    app = create_app(
-        map_dir=args.map_dir,
-        validation_dir=args.validation_dir,
-    )
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(create_app(map_dir=args.map_dir, validation_dir=args.validation_dir), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

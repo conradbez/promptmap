@@ -1,24 +1,4 @@
-"""
-The model kinds promptmap ships with.
-
-Each is a :class:`~promptmap.model_types.ModelKind` record: some data, and at most one
-function that turns a rendered prompt into a value.  Everything around that —
-rendering, the prompt cache, JSON parsing, validation, storage, skip
-propagation — belongs to the executor and is identical for every kind,
-including the ones you register yourself.
-
-``""`` (plain LLM)   send the rendered prompt to the backend
-``template``         the rendered text *is* the output (``exec_fn=None``)
-``agent``            mini-swe-agent, text in, text out (files in/out via
-                     promptfiles / outputs/) — :mod:`promptmap.executor.agent`
-``coding_agent``     mini-swe-agent as a pure function: Dir in, patched Dir
-                     out, with diff-aware reuse — :mod:`promptmap.executor.coding_agent`
-
-``chat``, ``execute_python`` and the multi-harness agent (mini-swe-agent / opencode / pi)
-live in ``promptmap[extras]``.
-
-Importing this module registers them; :mod:`promptmap` does that on import.
-"""
+"""Built-in model kinds ("", template, agent, coding_agent) with lazy agent imports."""
 
 from __future__ import annotations
 
@@ -26,27 +6,38 @@ from typing import Any
 
 from promptmap.model_types import ModelCall, ModelKind, register_model_kind
 
+_MINI_SWE_KEYS = frozenset({"agent_model", "agent_step_limit", "agent_cost_limit"})
+
 
 async def call_the_llm(rendered: str, call: ModelCall) -> Any:
-    """The default: send the rendered prompt to the LLM backend."""
     return await call.llm(rendered)
 
 
-# ---------------------------------------------------------------------------
-# The kinds
-# ---------------------------------------------------------------------------
+async def _lazy_agent(rendered: str, call: ModelCall) -> Any:
+    from promptmap.executor.agent import run_agent
+    return await run_agent(rendered, call)
 
-#: The default: render the template, send it to the LLM.
+
+async def _lazy_coding_agent(rendered: str, call: ModelCall) -> Any:
+    from promptmap.executor.coding_agent import run_coding_agent
+    return await run_coding_agent(rendered, call)
+
+
 LLM = ModelKind(name="", exec_fn=call_the_llm)
-
-#: Render the template and use it as the output — no LLM call.  For nodes that
-#: only reshape what upstream models already produced: a header, a merge of two
-#: outputs, a pass-through.  A global instruction is never applied, since the
-#: rendered text is the output itself rather than a prompt to answer.
 TEMPLATE = ModelKind(name="template", exec_fn=None, accepts_global_instruction=False)
+AGENT = ModelKind(name="agent", exec_fn=_lazy_agent, config_keys=_MINI_SWE_KEYS)
+CODING_AGENT = ModelKind(
+    name="coding_agent",
+    exec_fn=_lazy_coding_agent,
+    config_keys=_MINI_SWE_KEYS | {
+        "jev_cache_threshold", "merge_max_files", "context_max_chars", "force_refresh",
+        "warm_start", "project", "inherit_coding_folder", "project_instructions",
+    },
+    config_defaults={"warm_start": True, "write_folder": False},
+)
 
-for _kind in (LLM, TEMPLATE):
-    register_model_kind(_kind)
+from promptmap.model_types import _REGISTRY
 
-from promptmap.executor.agent import KIND as AGENT  # noqa: E402  (registers "agent")
-from promptmap.executor.coding_agent import KIND as CODING_AGENT  # noqa: E402,F401
+for _kind in (LLM, TEMPLATE, AGENT, CODING_AGENT):
+    if _kind.name not in _REGISTRY:
+        register_model_kind(_kind)

@@ -1,15 +1,19 @@
-"""Storage backends for promptmap runtime state and caching."""
+"""Storage backends for promptmap runtime state and caching (lazy exports)."""
 
 from __future__ import annotations
 
-from promptmap.storage.base import StorageBackend
-from promptmap.storage.memory import MemoryStorageBackend
-
-__all__ = ["MemoryStorageBackend", "SQLiteStorageBackend", "StorageBackend"]
+_EXPORTS = {
+    "StorageBackend": "promptmap.storage.base",
+    "MemoryStorageBackend": "promptmap.storage.memory",
+    "SQLiteStorageBackend": "promptmap.storage.sqlite",
+}
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str):
-    if name == "SQLiteStorageBackend":
-        from promptmap.storage.sqlite import SQLiteStorageBackend
-        return SQLiteStorageBackend
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if (mod := _EXPORTS.get(name)) is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+    val = getattr(importlib.import_module(mod), name)
+    globals()[name] = val
+    return val

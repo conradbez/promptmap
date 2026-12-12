@@ -1,45 +1,35 @@
-"""
-Paths into a model's output, in the SQL/JSON spelling: ``parts.items[0]``, ``sections[*][*]``.
-
-The same path works in ``ref('...')`` and in ``config(each='...')``:
-
-``.key``   a dict key (or a list index, when the key is digits)
-``[n]``    a list index
-``[*]``    every element — unnest one level, like Postgres ``jsonb_array_elements``
-
-Lax shorthand is limited to one case: ``each='chapters'`` iterates a list
-without ``[*]``.  Everything else is strict, so a wrong path fails with the
-type it found rather than silently yielding nothing.
-"""
+"""Paths into model outputs: ``parts.items[0]``, ``sections[*][*]``."""
 
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 from promptmap.files import Dir, Output
 
 WILDCARD = "*"
-
 _PATH = re.compile(r"^(\w+)((?:\.\w+|\[\d+\]|\[\*\])*)$")
 _STEP = re.compile(r"\.(\w+)|\[(\d+|\*)\]")
 
 
+@lru_cache(maxsize=1024)
+def _parse_cached(path: str) -> tuple[str, tuple[str | int, ...]]:
+    m = _PATH.match(path.strip())
+    if m is None:
+        raise ValueError(f"'{path}' is not a valid path. Use model.key, model[0] or model[*].")
+    steps = tuple(k if k else (WILDCARD if i == WILDCARD else int(i)) for k, i in _STEP.findall(m.group(2)))
+    return m.group(1), steps
+
+
 def parse(path: str) -> tuple[str, list[str | int]]:
-    """Split ``"parts.items[0]"`` into ``("parts", ["items", 0])``."""
-    match = _PATH.match(path.strip())
-    if match is None:
-        raise ValueError(
-            f"'{path}' is not a valid path. Use model.key, model[0] or model[*]."
-        )
-    steps: list[str | int] = []
-    for key, index in _STEP.findall(match.group(2)):
-        steps.append(key if key else (WILDCARD if index == WILDCARD else int(index)))
-    return match.group(1), steps
+    name, steps = _parse_cached(path)
+    return name, list(steps)
 
 
 def resolve(value: Any, steps: list[str | int], label: str) -> Any:
-    """Follow *steps* into *value*.  Any ``[*]`` makes the result a flat list."""
+    if not steps:
+        return value
     values, fanned = [value], False
     for step in steps:
         if step == WILDCARD:
@@ -51,16 +41,9 @@ def resolve(value: Any, steps: list[str | int], label: str) -> Any:
 
 
 def resolve_each(value: Any, name: str, steps: list[str | int], label: str) -> list[dict]:
-    """The items an ``each=`` path yields, each with where it came from.
-
-    Like SQL's ``json_each``: one entry per item, with ``value``, ``index`` (its
-    position in the flat result), ``indices`` (one per ``[*]``), ``path`` (the
-    concrete path, e.g. ``sections[1][0]``) and ``parent`` (the value one step
-    above it).  A path with no ``[*]`` that ends on a list iterates that list.
-    """
     if WILDCARD not in steps:
         steps = [*steps, WILDCARD]
-    rows = [(value, [], [], None)]  # (value, concrete steps, indices, parent)
+    rows = [(value, [], [], None)]
     for step in steps:
         nxt = []
         for v, trail, indices, _ in rows:
@@ -70,32 +53,18 @@ def resolve_each(value: Any, name: str, steps: list[str | int], label: str) -> l
             else:
                 nxt.append((_step(v, step, label), [*trail, step], indices, v))
         rows = nxt
-    return [
-        {"value": v, "index": n, "indices": indices, "path": name + _spell(trail), "parent": parent}
-        for n, (v, trail, indices, parent) in enumerate(rows)
-    ]
-
-
-def _spell(steps: list[str | int]) -> str:
-    return "".join(f"[{s}]" if isinstance(s, int) else f".{s}" for s in steps)
+    spell = lambda st: "".join(f"[{s}]" if isinstance(s, int) else f".{s}" for s in st)
+    return [{"value": v, "index": n, "indices": idx, "path": name + spell(tr), "parent": par} for n, (v, tr, idx, par) in enumerate(rows)]
 
 
 def as_items(value: Any) -> list | None:
-    """The items a fan-out iterates over: a list, or the files of a Dir."""
-    if isinstance(value, list):
-        return value
-    if isinstance(value, Dir):
-        return value.files()
-    return None
+    return value if isinstance(value, list) else (value.files() if isinstance(value, Dir) else None)
 
 
 def describe(value: Any) -> str:
-    """A short type description for error messages."""
     if isinstance(value, dict):
         return f"a dict with keys {sorted(value)}"
-    if isinstance(value, list):
-        return f"a list of {len(value)}"
-    return f"a {type(value).__name__}"
+    return f"a list of {len(value)}" if isinstance(value, list) else f"a {type(value).__name__}"
 
 
 def _elements(value: Any, label: str) -> list:
@@ -108,14 +77,12 @@ def _elements(value: Any, label: str) -> list:
 def _step(value: Any, step: str | int, label: str) -> Any:
     if isinstance(step, str) and step.isdigit() and isinstance(value, list):
         step = int(step)
-    if isinstance(step, int) and isinstance(value, list):
-        if step < len(value):
-            return value[step]
-    elif isinstance(value, dict) and step in value:
+    if isinstance(step, int) and isinstance(value, list) and step < len(value):
         return value[step]
-    elif isinstance(value, Output) and step in value.files:
+    if isinstance(value, dict) and step in value:
+        return value[step]
+    if isinstance(value, Output) and step in value.files:
         return value.files[step]
-    elif isinstance(value, Dir) and step in value.entries:
+    if isinstance(value, Dir) and step in value.entries:
         return value.entries[step]
-    shown = f"[{step}]" if isinstance(step, int) else f".{step}"
-    raise ValueError(f"{label}: {shown} not found in {describe(value)}.")
+    raise ValueError(f"{label}: {f'[{step}]' if isinstance(step, int) else f'.{step}'} not found in {describe(value)}.")

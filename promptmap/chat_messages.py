@@ -1,36 +1,11 @@
-"""
-Chat conversations as one prompt, for backends that take no ``messages``.
-
-Used by :meth:`promptmap.executor.run_context.RunContext.call_llm_messages`,
-the path a kind with ``chat=True`` (``model_type="chat"`` from
-``promptmap[extras]``) sends its conversation through.
-"""
+"""Flatten chat conversations into one prompt for backends that take no messages."""
 
 from __future__ import annotations
 
 
 def flatten_messages(messages: list[dict]) -> str:
-    """The conversation as one prompt, for an ``llm_call(prompt)`` that takes
-    no ``messages``::
-
-        <system>
-
-        <request>
-
-        [your earlier reply]
-        ...
-        [/your earlier reply]
-
-        [follow-up 1]
-        ...
-        [/follow-up 1]
-
-    A conversation that is only the request flattens to the request itself
-    (after the system message, if any).
-    """
     parts: list[str] = []
-    seen_request = False
-    follow_ups = 0
+    seen_request, follow_ups = False, 0
     for message in messages:
         role, content = message["role"], str(message["content"])
         if role == "system":

@@ -1,34 +1,19 @@
 import json
 import os
+from pathlib import Path
 
 
-def is_running_in_vscode():
-    # TERM_PROGRAM is the most reliable indicator
+def is_running_in_vscode() -> bool:
     return os.environ.get("TERM_PROGRAM") == "vscode"
 
 
-def setup_vscode_associations():
-    vscode_dir = ".vscode"
-    settings_file = os.path.join(vscode_dir, "settings.json")
-
-    if not os.path.exists(vscode_dir):
-        os.makedirs(vscode_dir)
-
-    settings = {}
-    if os.path.exists(settings_file):
-        with open(settings_file, "r") as f:
-            try:
-                settings = json.load(f)
-            except json.JSONDecodeError:
-                pass
-
-    associations = settings.get("files.associations", {})
-    associations["*.prompt"] = "jinja"
-    associations["*.prompt.jinja"] = "jinja"
-    associations["*.testprompt"] = "jinja"
-    settings["files.associations"] = associations
-
-    with open(settings_file, "w") as f:
-        json.dump(settings, f, indent=4)
-
-
+def setup_vscode_associations() -> None:
+    path = Path(".vscode") / "settings.json"
+    path.parent.mkdir(exist_ok=True)
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except json.JSONDecodeError:
+        settings = {}
+    assoc = settings.setdefault("files.associations", {})
+    assoc.update({"*.prompt": "jinja", "*.prompt.jinja": "jinja", "*.testprompt": "jinja"})
+    path.write_text(json.dumps(settings, indent=4), encoding="utf-8")

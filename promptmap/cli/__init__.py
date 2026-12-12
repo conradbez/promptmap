@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os, sys
 
-__version__ = "0.9.15"
+__version__ = "0.9.16"
 _LAZY_SUBCOMMANDS = {
     "test": ("promptmap.cli.test", "Run test prompts against model outputs."),
     "init": ("promptmap.cli.init_files", "Initialise a new promptmap project."),

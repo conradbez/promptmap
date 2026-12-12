@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Iterable, Mapping
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
-__version__ = "0.9.15"
+__version__ = "0.9.16"
 
 _LAZY_EXPORTS = {
     "Construct": "promptmap.construct", "file_to_construct": "promptmap.construct", "construct_to_files": "promptmap.construct",

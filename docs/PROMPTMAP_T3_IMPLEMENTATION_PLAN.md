@@ -2,7 +2,7 @@
 
 Companion: [MVP specification](PROMPTMAP_T3_MVP_SPEC.md). The specification defines behavior and acceptance criteria A1–A12; this document defines implementation order and verification.
 
-This is the engineering sequence `promptmap-t3` 0.1.0 was built in; it is not a completion tracker. Implementation status and follow-up work belong in beads. Stage 1's contract findings, the adapter choice (host CLI instead of MCP) and known limits are recorded in [promptmap-t3/README.md](../promptmap-t3/README.md).
+This is the engineering sequence `promptmap-t3` 0.1.0 was built in; it is not a completion tracker. Implementation status and follow-up work belong in beads. Stage 1's contract findings, the adapter choice (host CLI instead of MCP) and known limits are recorded in [promptmap-t3/README.md](../promptmap-t3/README.md); what was actually built, stage by stage, is in [as built](PROMPTMAP_T3_AS_BUILT.md).
 
 ## Implementation approach
 

@@ -4,7 +4,7 @@ A Promptmap dependency map whose nodes are persistent [T3 Code](https://github.c
 You change a requirement, see what it affects, and rebuild only that, without losing the decisions you
 pinned along the way or the conversations behind them.
 
-Behaviour: [MVP specification](../docs/PROMPTMAP_T3_MVP_SPEC.md). Build order: [implementation plan](../docs/PROMPTMAP_T3_IMPLEMENTATION_PLAN.md).
+Behaviour: [MVP specification](../docs/PROMPTMAP_T3_MVP_SPEC.md). Build order: [implementation plan](../docs/PROMPTMAP_T3_IMPLEMENTATION_PLAN.md). What was built: [as built](../docs/PROMPTMAP_T3_AS_BUILT.md).
 
 ## Quick start
 

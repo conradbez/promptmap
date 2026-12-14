@@ -1,6 +1,6 @@
 # Promptmap with T3 Code: MVP specification
 
-Status: proposed implementation. This document specifies new behavior; it does not describe a shipped integration.
+Status: implemented in [`promptmap-t3`](../promptmap-t3/README.md) 0.1.0 (`pm-t3`). Deviations from this text are listed in that README under "T3 contract" and "Known limits"; the main one is that the first adapter drives T3 through its host CLI rather than the external MCP endpoint.
 
 Companion: [implementation plan](PROMPTMAP_T3_IMPLEMENTATION_PLAN.md).
 
@@ -93,7 +93,7 @@ When requirements conflict with a pinned decision, the result is blocked and nam
 
 **The provider owns** its effective context and native capabilities. Retaining a visible transcript is not equivalent to retaining every earlier token in the model context.
 
-The first adapter uses T3's external MCP endpoint. It uses thread launch/send/read/wait/configure capabilities as available, with exact run IDs, request IDs, and structured output schemas. Authentication is completed using T3's supported setup; secrets are never written to map files or Git. Missing required capabilities fail setup with a specific explanation rather than falling back to an unrelated harness.
+The first adapter was specified to use T3's external MCP endpoint; as shipped it uses T3's host CLI (`t3 thread …`) against the same server, which needs no OAuth client on the server machine. Both implement the same adapter boundary. It uses thread launch/send/read/wait/configure capabilities as available, with exact run IDs, request IDs, and structured output schemas. Authentication is completed using T3's supported setup; secrets are never written to map files or Git. Missing required capabilities fail setup with a specific explanation rather than falling back to an unrelated harness.
 
 A future host-CLI adapter or T3 Workflows backend can implement the same execution boundary. Neither is required for MVP delivery.
 

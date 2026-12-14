@@ -1,0 +1,59 @@
+# pm-t3 demonstration map: one strategy change flows into an app, marketing and a CRM design.
+version: 1
+t3:
+  project: .            # the T3 project that contains this folder (id or path)
+workspace: workspace    # dedicated development workspace; never a production checkout
+defaults:
+  model: {provider: claudeAgent, model: claude-haiku-5-5}
+nodes:
+  - id: strategy
+    label: Strategy
+    prompt: map/strategy.md
+    outputs: [brief]
+    checks:
+      - name: names-a-segment
+        predicate: {output: brief, matches: "(?im)^target segment: \\S+"}
+
+  - id: app_spec
+    label: App specification
+    prompt: map/app_spec.md
+    inputs: [strategy.brief]
+    outputs: [spec]
+
+  - id: app_build
+    label: App build
+    prompt: map/app_build.md
+    inputs: [app_spec.spec]
+    outputs: [manifest]
+    writes: ["app/**"]
+    artifacts: ["app/*.py"]
+    workspace_inputs: ["app/**"]
+    checks:
+      - name: onboarding-self-service      # executable landmark: runs the app's onboarding
+        run: python3 checks/onboarding_selfserve.py
+        timeout: 60
+
+  - id: marketing
+    label: Marketing
+    prompt: map/marketing.md
+    inputs: [strategy.brief]
+    outputs: [landing_page, campaign]
+
+  - id: crm
+    label: CRM design
+    prompt: map/crm.md
+    inputs: [strategy.brief]
+    outputs: [spec]
+    checks:
+      - name: crm-spec-is-json
+        predicate: {output: spec, json: [segment, fields, workflow]}
+
+  - id: integration_review
+    label: Integration review
+    prompt: map/integration_review.md
+    inputs: [strategy.brief, app_spec.spec, app_build.manifest, "app_build:app/onboarding.py", marketing, crm.spec]
+    outputs: [findings]
+    checks:
+      - name: one-segment-everywhere       # cross-artifact landmark
+        run: python3 checks/cross_artifacts.py
+        timeout: 60

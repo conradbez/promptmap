@@ -2,7 +2,7 @@
 
 Companion: [MVP specification](PROMPTMAP_T3_MVP_SPEC.md). The specification defines behavior and acceptance criteria A1–A12; this document defines implementation order and verification.
 
-This is a proposed engineering sequence, not a completion tracker. Implementation status and follow-up work belong in beads. No integration code is delivered with these documents.
+This is the engineering sequence `promptmap-t3` 0.1.0 was built in; it is not a completion tracker. Implementation status and follow-up work belong in beads. Stage 1's contract findings, the adapter choice (host CLI instead of MCP) and known limits are recorded in [promptmap-t3/README.md](../promptmap-t3/README.md).
 
 ## Implementation approach
 
@@ -133,4 +133,4 @@ Run the existing core and pm-code regression suites when shared modules change. 
 
 Stages 1–4 establish the executable core. Stages 5–6 establish the product's main promise and recovery guarantees. Stage 7 makes those behaviors usable and demonstrates the complete loop. Do not substitute a polished graph for the decision-preservation and stale-result tests.
 
-The release boundary is the local, sequential six-node demonstration with documented compatibility. Native T3 UI work, automatic graph generation, multiple environments, parallel integration, and live CRM/marketing actions require subsequent specifications. Track implementation slices and discoveries in beads when implementation starts; this plan does not authorize executing them now.
+The release boundary is the local, sequential six-node demonstration with documented compatibility. Native T3 UI work, automatic graph generation, multiple environments, parallel integration, and live CRM/marketing actions require subsequent specifications. Track implementation slices and discoveries in beads.

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pm-t3 map</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#fafaf9; --fg:#1c1917; --mute:#78716c; --line:#e7e5e4; --card:#fff;
+          --ok:#15803d; --warn:#b45309; --bad:#b91c1c; --run:#0369a1; --ask:#7e22ce; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1c1917; --fg:#f5f5f4; --mute:#a8a29e; --line:#44403c; --card:#292524;
+          --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --run:#38bdf8; --ask:#c084fc; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:1; }
+  header h1 { font-size:15px; margin:0 12px 0 0; }
+  header .spacer { flex:1; }
+  button { font:inherit; padding:5px 11px; border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:6px; cursor:pointer; }
+  button.primary { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  main { display:grid; grid-template-columns: minmax(260px, 340px) 1fr; min-height:calc(100vh - 50px); }
+  nav { border-right:1px solid var(--line); padding:8px 0; }
+  .node { padding:7px 16px; cursor:pointer; display:flex; gap:8px; align-items:baseline; }
+  .node:hover, .node.sel { background:var(--card); }
+  .node .label { flex:1; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid currentColor; white-space:nowrap; }
+  .current { color:var(--ok); } .stale,.pending,.unbuilt { color:var(--warn); } .running { color:var(--run); }
+  .needs_input { color:var(--ask); } .blocked,.failed,.uncertain { color:var(--bad); } .retired { color:var(--mute); }
+  .why { color:var(--mute); font-size:12px; padding:0 16px 6px 32px; }
+  section { padding:14px 20px; }
+  h2 { font-size:17px; margin:0 0 4px; } h3 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); margin:18px 0 6px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:6px 0; }
+  .mute { color:var(--mute); } .bad { color:var(--bad); }
+  pre { white-space:pre-wrap; margin:0; font:12px/1.4 ui-monospace, monospace; max-height:260px; overflow:auto; }
+  textarea, input[type=text] { width:100%; font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+  textarea { min-height:110px; font:12px/1.4 ui-monospace, monospace; }
+  .row { display:flex; gap:6px; align-items:center; margin-top:6px; }
+  #log { max-height:160px; overflow:auto; font:12px ui-monospace, monospace; }
+  #msg { margin-left:8px; }
+  a { color:var(--run); }
+</style>
+</head>
+<body>
+<header>
+  <h1>pm-t3 map</h1>
+  <button id="refresh" title="Reconcile with T3 (no model calls)">Refresh</button>
+  <button id="preview" title="What a build would do (no model calls)">Preview rebuild</button>
+  <button id="build" class="primary">Build</button>
+  <button id="stop">Stop</button>
+  <span id="msg" class="mute"></span>
+  <span class="spacer"></span>
+  <span id="ws" class="mute"></span>
+</header>
+<main>
+  <nav id="nodes"></nav>
+  <div>
+    <section id="detail"><p class="mute">Select a node.</p></section>
+    <section><h3>Plan</h3><div id="plan" class="mute">Press “Preview rebuild”.</div></section>
+    <section><h3>Events</h3><div id="log"></div></section>
+  </div>
+</main>
+<script>
+const TOKEN = "__TOKEN__";
+let data = null, selected = null, since = 0;
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+async function get(path) { const r = await fetch(path); const j = await r.json(); if (!r.ok) throw new Error(j.error + (j.problems ? ": " + j.problems.join("; ") : "")); return j; }
+async function post(path, body = {}) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-PM-T3-Token": TOKEN }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error + (j.problems ? ": " + j.problems.join("; ") : "")); return j;
+}
+function say(t, bad) { $("msg").textContent = t; $("msg").className = bad ? "bad" : "mute"; }
+async function act(fn, ok) { try { await fn(); if (ok) say(ok); await load(false); } catch (e) { say(e.message, true); } }
+
+async function load(live) {
+  try { data = await get("/api/status" + (live ? "?live=1" : "")); } catch (e) { say(e.message, true); return; }
+  $("ws").textContent = "workspace: " + data.workspace;
+  $("build").disabled = data.building;
+  if (data.building) say("building…");
+  else if (data.last_report && $("msg").textContent === "building…") say(data.last_report.error ? "build error: " + data.last_report.error : `build done: ${data.last_report.calls} agent call(s)`);
+  renderNodes(); renderDetail();
+}
+function depthOf(id, byId, memo = {}) {
+  if (memo[id] != null) return memo[id];
+  const n = byId[id]; const ps = [...new Set(n.inputs.map(i => i.split(/[.:]/)[0]))].filter(p => byId[p]);
+  return memo[id] = ps.length ? 1 + Math.max(...ps.map(p => depthOf(p, byId, memo))) : 0;
+}
+function renderNodes() {
+  const byId = Object.fromEntries(data.nodes.map(n => [n.id, n]));
+  const ids = [...data.order, ...data.nodes.filter(n => n.retired).map(n => n.id)];
+  $("nodes").replaceChildren(...ids.flatMap(id => {
+    const n = byId[id]; const d = n.retired ? 0 : depthOf(id, byId);
+    const row = el("div", { class: "node" + (id === selected ? " sel" : ""), style: `padding-left:${16 + d * 16}px`, onclick: () => { selected = id; renderNodes(); renderDetail(); } },
+      el("span", { class: "label" }, n.label), el("span", { class: "badge " + n.state }, n.state.replace("_", " ")));
+    const why = [...n.reasons, ...n.blockers].join("; ") + (n.freshness === "unknown" ? " freshness unknown" : "");
+    return why ? [row, el("div", { class: "why", style: `padding-left:${32 + d * 16}px` }, why)] : [row];
+  }));
+}
+function renderDetail() {
+  const n = data && data.nodes.find(x => x.id === selected);
+  if (!n) return;
+  const kids = [el("h2", {}, n.label, " ", el("span", { class: "badge " + n.state }, n.state)),
+    el("div", { class: "mute" }, `${n.id} · revision ${n.revision} · model ${n.model.provider || "?"}/${n.model.model || "?"}`),
+    n.link ? el("p", {}, el("a", { href: n.link, target: "_blank", rel: "noopener" }, "Open in T3 ↗")) : el("p", { class: "mute" }, "No thread yet (created on first build).")];
+  if (n.freshness === "unknown") kids.push(el("p", { class: "bad" }, "Freshness unknown: " + n.freshness_error));
+  for (const c of n.conflicts) kids.push(el("div", { class: "card bad" }, `Conflict: ${c.decision_id} “${c.decision}” vs ${c.requirement_source}: …${c.excerpt}…`));
+
+  const ta = el("textarea", {}); ta.value = n.requirements;
+  kids.push(el("h3", {}, "Requirements"), ta, el("div", { class: "row" }, el("button", { onclick: () => act(() => post("/api/requirements", { node: n.id, text: ta.value }), "requirements saved (new revision)") }, "Save requirements")));
+
+  kids.push(el("h3", {}, "Pinned decisions"));
+  for (const d of n.decisions) {
+    const card = el("div", { class: "card" + (d.status === "active" ? "" : " mute") }, el("b", {}, d.id), ` [${d.status}] `, "“" + d.text + "”",
+      d.source ? el("div", { class: "mute" }, "source: " + d.source) : null,
+      d.replaced_by ? el("div", { class: "mute" }, "replaced by " + d.replaced_by) : null);
+    if (d.status === "active") {
+      const inp = el("input", { type: "text", placeholder: "Superseding wording…" });
+      card.append(el("div", { class: "row" }, inp,
+        el("button", { onclick: () => inp.value && act(() => post("/api/supersede", { decision: d.id, text: inp.value }), "superseded") }, "Supersede"),
+        el("button", { onclick: () => act(() => post("/api/retire", { decision: d.id }), "retired") }, "Retire")));
+    }
+    kids.push(card);
+  }
+  const pinText = el("input", { type: "text", placeholder: "Decision, in your words" });
+  const pinConf = el("input", { type: "text", placeholder: "Optional: conflicts with (regex), e.g. sales[- ]led" });
+  kids.push(el("div", { class: "card" }, pinText, pinConf, el("div", { class: "row" },
+    el("button", { onclick: () => pinText.value && act(() => post("/api/pin", { node: n.id, text: pinText.value, conflicts_with: pinConf.value ? [pinConf.value] : [] }), "pinned") }, "Pin decision"))));
+
+  const msgs = n.messages.filter(m => !m.pinned_as);
+  if (msgs.length) {
+    kids.push(el("h3", {}, "Your messages in T3 (not pinned)"));
+    for (const m of msgs) kids.push(el("div", { class: "card" }, el("div", {}, m.text),
+      el("div", { class: "row mute" }, m.acknowledged_by ? "used in " + m.acknowledged_by : "new: next build uses it",
+        el("button", { onclick: () => act(() => post("/api/pin", { node: n.id, message_id: m.id }), "pinned") }, "Pin"))));
+  }
+  const fb = n.feedback.filter(f => f.status === "pending");
+  if (fb.length) {
+    kids.push(el("h3", {}, "Pending feedback"));
+    for (const f of fb) kids.push(el("div", { class: "card" }, el("b", {}, "from " + f.source_node + ": "), f.proposal,
+      el("div", { class: "mute" }, "evidence: " + f.evidence),
+      el("div", { class: "row" }, el("button", { onclick: () => act(() => post("/api/feedback", { id: f.id, accept: true }), "accepted: applies next build") }, "Accept"),
+        el("button", { onclick: () => act(() => post("/api/feedback", { id: f.id, accept: false }), "rejected") }, "Reject"))));
+  }
+  const le = n.latest_execution;
+  if (le && le.decisions_proposed && le.decisions_proposed.length) {
+    kids.push(el("h3", {}, "Agent-suggested decisions (not in effect)"));
+    for (const t of le.decisions_proposed) kids.push(el("div", { class: "card" }, t,
+      el("div", { class: "row" }, el("button", { onclick: () => act(() => post("/api/pin", { node: n.id, text: t }), "pinned") }, "Pin"))));
+  }
+  kids.push(el("h3", {}, "Published output"));
+  if (n.published) {
+    kids.push(el("div", { class: "mute" }, `execution ${n.published.execution} · revision ${n.published.revision} · digest ${n.published.digest}` + (n.state !== "current" ? " · STALE" : "")));
+    for (const [k, v] of Object.entries(n.published.outputs)) kids.push(el("div", { class: "card" }, el("b", {}, k), el("pre", {}, v)));
+    for (const c of n.published.checks) kids.push(el("div", { class: c.ok ? "current" : "bad" }, `${c.ok ? "✓" : "✗"} ${c.name} [${c.source}]`));
+    const ins = Object.entries(n.published.inputs);
+    if (ins.length) kids.push(el("div", { class: "mute" }, "consumed: " + ins.map(([r, e]) => `${r} ← ${e}`).join(", ")));
+  } else kids.push(el("div", { class: "mute" }, "nothing published yet"));
+  kids.push(el("h3", {}, "Recent executions"));
+  for (const x of n.executions.slice().reverse()) kids.push(el("div", { class: "mute" }, `${x.id} ${x.state} (${x.cause})` + (x.error ? ": " + x.error : "")));
+  $("detail").replaceChildren(...kids);
+}
+async function events() {
+  try {
+    const ev = await get("/api/events?since=" + since);
+    for (const e of ev) { since = e.seq; $("log").prepend(el("div", {}, `${new Date(e.at * 1000).toLocaleTimeString()} ${e.node_id || ""} ${e.kind}: ${e.text}`)); }
+  } catch (e) {}
+}
+$("refresh").onclick = () => { say("reconciling…"); load(true).then(() => say("reconciled")); };
+$("preview").onclick = () => act(async () => {
+  const rows = await get("/api/preview");
+  $("plan").replaceChildren(...rows.map(r => el("div", {}, el("span", { class: "badge " + r.state }, r.state), " ", el("b", {}, r.node_id), " ",
+    r.state === "current" ? "reuse" : (r.direct.length ? "changed: " + r.direct.join(", ") : ""),
+    r.affected_by.length ? ` (potentially affected by ${r.affected_by.join(", ")}; runs only if its inputs change)` : "",
+    r.blockers.length ? el("div", { class: "why" }, r.blockers.join("; ")) : null)));
+}, "preview ready");
+$("build").onclick = () => act(() => post("/api/build"), "building…");
+$("stop").onclick = () => act(() => post("/api/stop"), "stop requested: current turn finishes in T3");
+load(false); events();
+setInterval(() => { load(false); events(); }, 4000);
+</script>
+</body>
+</html>
